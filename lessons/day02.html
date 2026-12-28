@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Day 2. NUMA 기초 · CXL 시스템 SW 56일</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Noto+Sans+KR:wght@400;700;900&family=Sofia+Sans+Condensed:wght@800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/lesson.css">
+<style>
+/* 이 교안 전용: 노드 배치 그림 */
+#map{max-width:680px}
+.nbox{fill:var(--bg);stroke:var(--line);stroke-width:2}
+.node{cursor:pointer}
+.node.on .nbox{stroke:var(--ink);stroke-width:3}
+.nt{font-size:16px;font-weight:600;fill:var(--ink)}
+.ns{font-size:12.5px;fill:var(--mut)}
+.fr{fill:var(--ul);stroke:var(--line);stroke-width:1.2}
+.fr.used{fill:var(--line)}
+.fr.hit{fill:var(--ac);stroke:var(--ac)}
+.fr.miss{fill:var(--ac2);stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3}
+.fn{font-size:13px;font-weight:600;fill:#fff}
+.chip.init{fill:var(--ac)}
+.chip.read{fill:var(--bg);stroke:var(--ink);stroke-width:1.8}
+.chipt{font-size:12.5px;font-weight:600;fill:#fff}
+.chipt.read{fill:var(--ink)}
+.link{stroke:var(--line);stroke-width:4;stroke-linecap:round}
+.link.on{stroke:var(--ac)}
+.linkt{font-size:12.5px;fill:var(--mut)}
+.linkn{font-size:13px;font-weight:600;fill:var(--ink)}
+.cell{fill:none;stroke:var(--line)}
+.rowhl{fill:var(--u);stroke:var(--ink);stroke-width:2}
+.dv{font-size:14px;fill:var(--ink)}
+.dv.on{fill:var(--ac);font-weight:600}
+.ctl[hidden]{display:none}
+.gl{margin:8px 0 4px;font-size:14px;color:var(--mut);font-weight:600}
+.veil{filter:blur(6px);opacity:.35;pointer-events:none}
+.pred{border:2px solid var(--ac);border-radius:8px;padding:6px 16px 12px;margin:0 0 16px}
+.pred p{margin:8px 0}
+.pred .ctl{margin:6px 0 0}
+.verdict{font-weight:600;min-height:1.6em}
+.stat{margin-top:14px}
+.stat th,.stat td{padding:6px 8px 6px 0}
+.dark pre code{background:none}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<nav class="top"><a class="home" href="../">CXL 시스템 SW 56일</a><span>Day 2 / 56 · 1주차</span><span class="sp"></span><a data-nav="prev" hidden>← 이전</a><a data-nav="next" hidden>다음 →</a></nav>
+
+<header class="wrap">
+  <p class="kicker">Day 2 · NUMA 기초</p>
+  <h1>페이지가 놓일 노드는 malloc이 아니라 처음 쓴 스레드가 정한다</h1>
+  <p class="lead">먼저 <b>예측</b>을 고르면 페이지가 놓인 자리가 드러난다. 그다음 처음 쓰는 스레드, 읽는 스레드, 메모리 정책을 따로 바꾸면 페이지가 어느 노드로 가는지와 평균 접근 비용이 함께 바뀐다.</p>
+  <ul class="meta">
+    <li><span class="lab">오늘 목표</span><ul>
+      <li>노드와 거리 표를 읽고 로컬·원격 접근 비용을 구분한다</li>
+      <li>페이지가 어느 노드에 놓이는지 첫 접근과 정책으로 설명한다</li>
+      <li>numactl과 libnuma가 각각 무엇을 대신해 주는지 정리한다</li></ul></li>
+    <li><span class="lab">예상 시간</span>75분</li>
+    <li><span class="lab">준비물</span>Xcode Command Line Tools(clang). 내려받을 파일 없음. 실행 중 최대 약 260MB 메모리 사용</li>
+  </ul>
+</header>
+
+<main>
+<div class="wrap stage">
+  <div>
+    <div class="pred" id="pred">
+      <p><b>예측 먼저.</b> 소켓이 두 개인 Linux 서버다. 노드 0의 메인 스레드가 <code>malloc</code>으로 큰 배열을 새로 잡았고, 노드 1의 작업 스레드가 <code>memset</code>으로 그 배열을 처음 썼다. 정책은 기본값이고 빈 메모리는 넉넉하다. 배열의 물리 페이지는 어디에 있을까?</p>
+      <div class="ctl" role="group" aria-label="예측">
+        <button type="button" data-p="0">노드 0 (malloc을 부른 쪽)</button>
+        <button type="button" data-p="1">노드 1 (처음 쓴 쪽)</button>
+        <button type="button" data-p="2">두 노드에 반씩</button>
+      </div>
+      <p class="verdict" id="verdict" aria-live="polite"></p>
+    </div>
+
+    <p class="gl">처음 쓰는 스레드가 도는 곳</p>
+    <div class="ctl" id="init" role="group" aria-label="처음 쓰는 스레드가 도는 노드">
+      <button type="button" data-v="0">노드 0</button>
+      <button type="button" data-v="1">노드 1</button>
+    </div>
+    <p class="gl">나중에 읽는 스레드가 도는 곳</p>
+    <div class="ctl" id="read" role="group" aria-label="나중에 읽는 스레드가 도는 노드">
+      <button type="button" data-v="0">노드 0</button>
+      <button type="button" data-v="1">노드 1</button>
+    </div>
+    <p class="gl">메모리 정책</p>
+    <div class="ctl" id="pol" role="group" aria-label="메모리 정책">
+      <button type="button" data-v="local">기본(로컬)</button>
+      <button type="button" data-v="bind">membind</button>
+      <button type="button" data-v="pref">preferred</button>
+      <button type="button" data-v="inter">interleave</button>
+    </div>
+    <div class="ctl" id="tgt" role="group" aria-label="정책의 대상 노드" hidden>
+      <button type="button" data-v="0">대상 노드 0</button>
+      <button type="button" data-v="1">대상 노드 1</button>
+      <button type="button" data-v="2">대상 노드 2 (CXL)</button>
+    </div>
+    <div class="ctl" id="set" role="group" aria-label="번갈아 놓을 노드" hidden>
+      <button type="button" data-v="0,1">노드 0,1</button>
+      <button type="button" data-v="0,2">노드 0,2</button>
+      <button type="button" data-v="0,1,2">노드 0,1,2</button>
+    </div>
+    <label class="slider">처음 쓴 페이지 수 <output id="no">6개</output>
+      <input type="range" id="n" min="1" max="16" step="1" value="6" aria-label="처음 쓴 페이지 수">
+    </label>
+    <div class="ctl"><button type="button" class="go" id="play" disabled>한 페이지씩 다시 놓기</button></div>
+    <p class="now" id="now" aria-live="polite"></p>
+    <figure>
+      <svg id="map" viewBox="0 0 680 384" role="group" aria-label="노드 세 개와 거리 표, 페이지 배치"></svg>
+      <figcaption>번호가 있는 칸이 이번에 놓인 페이지다. 주황은 정책이 원한 노드에, 파란 점선 칸은 자리가 없어 다른 노드로 넘어간 것이다. 회색 칸은 이미 쓰이던 페이지다. 노드를 누르면 설명이 바뀐다. 거리와 지연은 예시값이다.</figcaption>
+    </figure>
+    <div class="scroll">
+      <table class="stat">
+        <thead><tr><th>노드</th><th>numa_hit</th><th>numa_miss</th><th>numa_foreign</th><th>local_node</th><th>other_node</th></tr></thead>
+        <tbody id="ns"></tbody>
+      </table>
+    </div>
+  </div>
+  <aside class="det" aria-live="polite">
+    <h2 id="dName">노드 1</h2>
+    <p class="mod" id="dMod"></p>
+    <dl>
+      <dt>이번에 들어온 페이지</dt><dd id="dCnt"></dd>
+      <dt>읽는 스레드에서 본 비용</dt><dd id="dLat"></dd>
+      <dt>왜 이렇게 놓였나</dt><dd id="dWhy"></dd>
+      <dt>같은 배치를 명령으로 쓰면</dt><dd><code id="dCmd"></code></dd>
+      <dt>Linux에서 확인할 것</dt><dd class="hook" id="dHook"></dd>
+    </dl>
+  </aside>
+</div>
+
+<section class="dark">
+  <div class="wrap">
+    <h2>노드는 CPU와 메모리의 묶음이고, 거리 표는 펌웨어가 알려 준 상대값이다</h2>
+    <p class="sub">Day 1에서는 메모리를 한 덩어리로 보고 지연을 쟀다. 서버에서는 메모리 컨트롤러가 소켓마다 있어서, 같은 DRAM이라도 어느 소켓에 붙었느냐에 따라 비용이 달라진다. 이런 구조가 NUMA(Non-Uniform Memory Access)다.</p>
+    <p>Linux는 가까운 CPU와 메모리를 <b>노드</b>라는 번호로 묶는다. 노드에 CPU와 메모리가 둘 다 있어야 하는 것은 아니다. CXL 메모리를 일반 메모리처럼 쓰면 <b>CPU 없이 메모리만 있는 노드</b>로 보인다. 그림의 노드 2가 그 모양이다. <code>numactl --hardware</code>는 이 구성을 이렇게 보여 준다(형식 예시, 수치는 가상 서버).</p>
+    <div class="out"><pre><code>available: 3 nodes (0-2)
+node 0 cpus: 0 1 2 3
+node 0 size: 32110 MB
+node 0 free: 28054 MB
+node 1 cpus: 4 5 6 7
+node 1 size: 32232 MB
+node 1 free: 30120 MB
+node 2 cpus:
+node 2 size: 65536 MB
+node 2 free: 65520 MB
+node distances:
+node   0   1   2
+  0:  10  21  24
+  1:  21  10  34
+  2:  24  34  10</code></pre></div>
+    <p>거리 표의 원본은 ACPI의 SLIT 표다. 자기 자신은 10으로 정해져 있고, 나머지는 그에 대한 상대값이다. 노드 1에서 노드 2로 가는 값이 34로 큰 이유는 이 예시에서 CXL 장치가 소켓 0에 꽂혀 있어 소켓 간 링크를 먼저 건너야 하기 때문이다.</p>
+    <p class="note">거리는 ns가 아니다. 예시에서 거리는 10 대 21로 2.1배지만, 지연은 90ns 대 140ns로 약 1.6배다. 커널은 주로 가까운 순서를 정하는 데 이 값을 쓴다. 펌웨어가 성능 정보를 제공하는 시스템이라면 <code>/sys/devices/system/node/nodeY/access0/initiators/read_latency</code>에서 ns 단위 값을 볼 수 있다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>malloc은 주소만 예약하고, 물리 페이지는 첫 접근에서 정해진다</h2>
+    <p class="sub">큰 malloc은 내부에서 mmap으로 주소 범위만 받아 온다. 그 주소에 처음 쓰는 순간 페이지 폴트가 나고, 커널은 그때 노드를 골라 페이지를 준다. 이것을 첫 접근(first touch) 배치라고 부른다.</p>
+    <div class="steps">
+      <div class="st"><div class="who">1단계</div><div class="what">주소 예약</div><p>malloc이나 mmap이 가상 주소 범위를 만든다. 물리 페이지는 아직 없다.</p></div>
+      <div class="st"><div class="who">2단계</div><div class="what">첫 쓰기</div><p>스레드가 페이지에 처음 쓰면 폴트가 나고 커널로 들어간다.</p></div>
+      <div class="st"><div class="who">3단계</div><div class="what">정책 확인</div><p>주소 범위의 정책, 태스크의 정책, 시스템 기본값 순서로 찾는다.</p></div>
+      <div class="st"><div class="who">4단계</div><div class="what">노드 선택</div><p>기본값은 폴트를 낸 CPU의 노드다. 자리가 없으면 거리가 가까운 노드 순서로 넘어간다.</p></div>
+    </div>
+    <div class="cmp" style="margin-top:28px">
+      <div><h3>메인 스레드가 모두 초기화</h3>
+        <p>수신 버퍼 풀을 메인 스레드가 한 번에 0으로 채우고 작업 스레드에 나눠 주는 구조다. 풀 전체가 메인 스레드의 노드에 놓인다. 다른 소켓의 작업 스레드는 캐시를 놓칠 때마다 소켓 간 링크를 건넌다.</p></div>
+      <div><h3>쓸 스레드가 직접 초기화</h3>
+        <p>작업 스레드를 노드에 고정한 뒤, 각자 쓸 구역을 각자 초기화한다. 코드의 총 작업량은 같지만 페이지가 쓰는 쪽 노드에 놓인다. 그림에서 두 스레드를 같은 노드로 맞춘 상태다.</p></div>
+    </div>
+    <p class="note" style="margin-top:22px">한 번 놓인 페이지는 스레드가 다른 노드로 옮겨 가도 기본적으로 따라가지 않는다. 옮기려면 <code>move_pages</code>나 이동 플래그를 준 <code>mbind</code>를 부르거나, 커널의 자동 NUMA 균형 조정이 켜져 있어야 한다. 또 free한 힙 메모리를 malloc이 다시 내주면 이미 놓인 페이지를 재사용하므로 첫 접근이 새로 일어나지 않는다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>네 정책의 차이는 노드가 꽉 찼을 때 드러난다</h2>
+    <p class="sub">빈 메모리가 넉넉하면 membind와 preferred는 똑같아 보인다. 그림에서 대상 노드를 0으로 두고 페이지 수를 7개 이상으로 올리면 둘이 갈린다.</p>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>정책</th><th>numactl 옵션</th><th>커널 모드</th><th>꽉 차면</th><th>쓰는 곳</th></tr></thead>
+      <tbody>
+        <tr><td>로컬</td><td><code>--localalloc</code></td><td><code>MPOL_LOCAL</code></td><td>가까운 노드로 넘어간다</td><td>스레드가 자기 데이터를 직접 만들고 쓸 때</td></tr>
+        <tr><td>고정</td><td><code>--membind=0</code></td><td><code>MPOL_BIND</code></td><td>넘어가지 않고 할당이 실패한다</td><td>측정할 때, 노드를 섞으면 안 될 때</td></tr>
+        <tr><td>선호</td><td><code>--preferred=2</code></td><td><code>MPOL_PREFERRED</code></td><td>다른 노드로 넘어간다</td><td>CXL 노드를 먼저 쓰되 죽지는 않아야 할 때</td></tr>
+        <tr><td>번갈아</td><td><code>--interleave=0,1</code></td><td><code>MPOL_INTERLEAVE</code></td><td>다른 노드로 넘어간다</td><td>여러 노드가 함께 읽는 큰 표, 대역폭을 합치고 싶을 때</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>membind의 실패는 까다롭다. malloc은 이미 성공해서 돌아왔고, 메모리가 모자란 사실은 나중에 페이지 폴트에서 드러난다. 이때는 NULL을 돌려줄 자리가 없어서 커널의 OOM 처리로 이어질 수 있다.</p>
+    <p class="note">선호 노드를 여러 개 주는 <code>MPOL_PREFERRED_MANY</code>는 Linux 5.15, 노드별 비율을 주는 <code>MPOL_WEIGHTED_INTERLEAVE</code>는 6.9부터 있다. 뒤의 것은 DRAM과 CXL처럼 대역폭이 다른 노드를 섞을 때 쓸모가 있다. 비율은 <code>/sys/kernel/mm/mempolicy/weighted_interleave/</code> 아래에서 정한다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>numactl은 프로세스 밖에서, libnuma는 코드 안에서 같은 커널 기능을 부른다</h2>
+    <p class="sub">둘 다 새로운 메모리 관리자가 아니다. 실행할 CPU와 메모리 정책을 커널에 알려 주는 얇은 층이다.</p>
+    <div class="cmp">
+      <div><h3>numactl: 실행 전에 한 번</h3>
+        <p><code>numactl --cpunodebind=0 --membind=2 ./app</code></p>
+        <p>자기 자신에게 CPU 제한과 메모리 정책을 건 다음 프로그램을 exec한다. 태스크 정책은 fork와 exec을 지나 상속되므로 프로그램은 고칠 필요가 없다. 대신 프로세스 전체에 한 가지 정책만 걸린다.</p></div>
+      <div><h3>libnuma: 버퍼마다, 스레드마다</h3>
+        <p><code>buf = numa_alloc_onnode(len, 2);</code></p>
+        <p>버퍼 하나는 노드 0에, 다른 하나는 노드 2에 두는 식으로 나눌 수 있다. 자주 쓰는 색인은 DRAM에, 덜 쓰는 본문은 CXL에 두려면 이 방식이 필요하다. <code>-lnuma</code>로 링크한다.</p></div>
+    </div>
+    <div class="scroll">
+    <table style="margin-top:24px">
+      <thead><tr><th>하려는 일</th><th>libnuma 함수</th><th>기억할 점</th></tr></thead>
+      <tbody>
+        <tr><td>쓸 수 있는지 확인</td><td><code>numa_available()</code></td><td>가장 먼저 부른다. -1이면 나머지 함수의 동작이 정의되지 않는다</td></tr>
+        <tr><td>거리 읽기</td><td><code>numa_distance(a, b)</code></td><td>자기 자신은 10, 알 수 없으면 0</td></tr>
+        <tr><td>현재 스레드를 노드에 고정</td><td><code>numa_run_on_node(node)</code></td><td>-1을 주면 고정을 푼다</td></tr>
+        <tr><td>노드를 골라 할당</td><td><code>numa_alloc_onnode(size, node)</code></td><td>페이지 크기로 올림한다. 기본은 꽉 차면 다른 노드로 넘어가며, <code>numa_set_strict</code>로 바꾼다</td></tr>
+        <tr><td>해제</td><td><code>numa_free(p, size)</code></td><td>크기를 함께 넘긴다. <code>free</code>를 쓰지 않는다</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>numa_alloc 계열은 malloc보다 느리다고 설명서에 적혀 있다. 작은 객체마다 부르지 말고 큰 덩어리를 받아 나눠 쓰는 편이 맞다. 그 나눠 쓰는 코드가 Day 36~41에서 만들 할당기다.</p>
+  </div>
+</section>
+
+<section id="lab">
+  <div class="wrap">
+    <h2>실습: 첫 접근을 Mac에서 확인하고, 배치 규칙을 코드로 옮긴다</h2>
+    <p class="sub">저장소 루트(<code>~/cxl-systems-study</code>)에서 진행한다. M4 Mac은 칩 하나가 통합 메모리를 쓰고, macOS는 Linux식 NUMA 노드나 libnuma를 제공하지 않는다. 그래서 오늘은 첫 접근만 실제로 재고, 노드 선택은 시뮬레이터로 확인한다. 실제 노드에서의 측정은 Day 13~14에 한다.</p>
+    <ol class="lab">
+      <li><h3>노드가 나뉘지 않은 장비인지 확인한다</h3>
+        <div class="code"><pre><code>mkdir -p labs/day02
+sysctl hw.packages hw.pagesize</code></pre></div>
+        <div class="out">M4에서 예상하는 값:<pre><code>hw.packages: 1
+hw.pagesize: 16384</code></pre></div>
+        <p>CPU 패키지가 하나다. Day 1에서 잰 DRAM 약 100ns는 비교할 원격 노드가 없는 상태의 값이다. 페이지는 16KB로, x86 Linux의 기본값인 4KB보다 크다.</p></li>
+
+      <li><h3>mmap만으로는 물리 메모리가 늘지 않는 것을 본다</h3>
+        <p>256MB를 예약하고, 앞 절반과 뒤 절반을 차례로 건드리며 상주 메모리(RSS)를 읽는다. 페이지마다 1바이트만 써도 페이지 전체가 붙는다.</p>
+        <div class="code"><span class="file">labs/day02/firsttouch.c</span><pre><code>// mmap 직후와 첫 쓰기 이후의 상주 메모리(RSS)를 비교한다. macOS 전용.
+#include &lt;mach/mach.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;unistd.h&gt;
+
+static double rss_mb(void) {
+    mach_task_basic_info_data_t info;
+    mach_msg_type_number_t cnt = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                  (task_info_t)&amp;info, &amp;cnt) != KERN_SUCCESS)
+        return -1;
+    return info.resident_size / 1048576.0;
+}
+
+int main(void) {
+    size_t len = (size_t)256 &lt;&lt; 20, page = (size_t)getpagesize();
+    double base = rss_mb();
+    void *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (m == MAP_FAILED) { perror("mmap"); return 1; }
+    volatile unsigned char *p = m;
+
+    printf("page size       %zu\n", page);
+    printf("after mmap      %+.0f MB\n", rss_mb() - base);
+    for (size_t i = 0; i &lt; len / 2; i += page) p[i] = 1;      /* 앞 절반만 건드린다 */
+    printf("touch 1st half  %+.0f MB\n", rss_mb() - base);
+    for (size_t i = len / 2; i &lt; len; i += page) p[i] = 1;    /* 나머지 절반 */
+    printf("touch 2nd half  %+.0f MB\n", rss_mb() - base);
+    munmap(m, len);
+    return 0;
+}</code></pre></div>
+        <div class="code"><pre><code>clang -O2 -std=c11 -Wall -Wextra -o labs/day02/firsttouch labs/day02/firsttouch.c
+./labs/day02/firsttouch</code></pre></div>
+        <div class="out">예상 출력(1~2MB 차이는 날 수 있다):<pre><code>page size       16384
+after mmap      +0 MB
+touch 1st half  +128 MB
+touch 2nd half  +256 MB</code></pre></div>
+        <p>mmap은 주소만 잡았고, 실제 페이지는 쓰기를 따라 붙었다. NUMA 시스템이라면 이 쓰기 하나하나가 노드를 고르는 시점이다.</p></li>
+
+      <li><h3>노드 선택 규칙을 시뮬레이터로 옮긴다</h3>
+        <p>위 그림과 같은 모델이다. 노드 0과 1에는 빈 페이지가 6개씩, CXL 노드 2에는 12개 있다. <code>alloc_page()</code>가 핵심으로, 원하는 노드에서 거리가 가까운 순서로 빈 자리를 찾는다. 실제 커널은 여기에 메모리 회수와 존(zone) 처리가 더 들어간다.</p>
+        <div class="code"><span class="file">labs/day02/numasim.c</span><pre><code>// NUMA 페이지 배치 시뮬레이터. 메모리를 실제로 옮기지 않고 배치 규칙만 흉내 낸다.
+// 사용: ./numasim &lt;첫 접근 노드&gt; &lt;읽는 노드&gt; &lt;정책&gt; &lt;페이지 수&gt;
+// 정책: local | bind:N | pref:N | inter:N,M,...
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+#define NN 3                          /* 노드 0·1은 소켓, 노드 2는 CPU 없는 CXL 메모리 */
+static const int dist[NN][NN] = {{10, 21, 24}, {21, 10, 34}, {24, 34, 10}};
+static const int lat[2][NN]   = {{90, 140, 200}, {140, 90, 260}};   /* ns, 예시값 */
+static int freepg[NN] = {6, 6, 12};   /* 노드별 빈 페이지 */
+
+static struct { int pages, hit, miss, foreign, local, other; } st[NN];
+
+/* want에서 거리가 가까운 순서로 빈 페이지를 찾는다. strict면 want만 본다. */
+static int alloc_page(int want, int cpu, int strict) {
+    int best = -1;
+    for (int n = 0; n &lt; NN; n++) {
+        if (freepg[n] == 0 || (strict &amp;&amp; n != want)) continue;
+        if (best &lt; 0 || dist[want][n] &lt; dist[want][best]) best = n;
+    }
+    if (best &lt; 0) return -1;
+    freepg[best]--;
+    st[best].pages++;
+    if (best == want) st[best].hit++;
+    else { st[best].miss++; st[want].foreign++; }
+    if (best == cpu) st[best].local++;
+    else st[best].other++;
+    return best;
+}
+
+static int node_arg(const char *s, int max) {
+    char *end;
+    long v = strtol(s, &amp;end, 10);
+    if (end == s || *end || v &lt; 0 || v &gt; max) {
+        fprintf(stderr, "노드 번호가 잘못됐다: %s\n", s);
+        exit(2);
+    }
+    return (int)v;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 5) {
+        fprintf(stderr, "사용: %s &lt;첫 접근 0|1&gt; &lt;읽는 0|1&gt; "
+                        "&lt;local|bind:N|pref:N|inter:N,M&gt; &lt;페이지 수&gt;\n", argv[0]);
+        return 2;
+    }
+    int cpu = node_arg(argv[1], 1), reader = node_arg(argv[2], 1);
+    char *pol = argv[3];
+    int count = atoi(argv[4]), strict = 0, nset = 0, set[NN];
+
+    if (strcmp(pol, "local") == 0) {
+        set[nset++] = cpu;
+    } else if (strncmp(pol, "bind:", 5) == 0) {
+        set[nset++] = node_arg(pol + 5, NN - 1);
+        strict = 1;
+    } else if (strncmp(pol, "pref:", 5) == 0) {
+        set[nset++] = node_arg(pol + 5, NN - 1);
+    } else if (strncmp(pol, "inter:", 6) == 0) {
+        for (char *t = strtok(pol + 6, ","); t &amp;&amp; nset &lt; NN; t = strtok(NULL, ","))
+            set[nset++] = node_arg(t, NN - 1);
+    }
+    if (nset == 0) { fprintf(stderr, "모르는 정책이다\n"); return 2; }
+
+    int done = 0;
+    while (done &lt; count &amp;&amp; alloc_page(set[done % nset], cpu, strict) &gt;= 0) done++;
+
+    printf("node pages  hit miss foreign local other\n");
+    long sd = 0, sl = 0;
+    for (int n = 0; n &lt; NN; n++) {
+        printf("%4d %5d %4d %4d %7d %5d %5d\n", n, st[n].pages, st[n].hit,
+               st[n].miss, st[n].foreign, st[n].local, st[n].other);
+        sd += (long)st[n].pages * dist[reader][n];
+        sl += (long)st[n].pages * lat[reader][n];
+    }
+    if (done &lt; count)
+        printf("%d개를 놓고 할당 실패: 허용된 노드에 빈 페이지가 없다\n", done);
+    if (done &gt; 0)
+        printf("노드 %d에서 읽을 때 평균 거리 %.1f, 평균 지연 %.1fns\n",
+               reader, (double)sd / done, (double)sl / done);
+    return 0;
+}</code></pre></div></li>
+
+      <li><h3>네 가지 상황을 돌려 비교한다</h3>
+        <div class="code"><pre><code>clang -O2 -std=c11 -Wall -Wextra -o labs/day02/numasim labs/day02/numasim.c
+./labs/day02/numasim 0 1 local 6        # 0이 초기화하고 1이 읽는다
+./labs/day02/numasim 0 0 local 10       # 로컬 노드가 넘친다
+./labs/day02/numasim 0 0 bind:0 10      # 넘쳐도 다른 노드를 쓰지 않는다
+./labs/day02/numasim 0 0 inter:0,2 10   # DRAM과 CXL에 번갈아 놓는다</code></pre></div>
+        <div class="out">위 규칙으로 계산한 예상 출력:<pre><code>node pages  hit miss foreign local other
+   0     6    6    0       0     6     0
+   1     0    0    0       0     0     0
+   2     0    0    0       0     0     0
+노드 1에서 읽을 때 평균 거리 21.0, 평균 지연 140.0ns
+
+node pages  hit miss foreign local other
+   0     6    6    0       4     6     0
+   1     4    0    4       0     0     4
+   2     0    0    0       0     0     0
+노드 0에서 읽을 때 평균 거리 14.4, 평균 지연 110.0ns
+
+node pages  hit miss foreign local other
+   0     6    6    0       0     6     0
+   1     0    0    0       0     0     0
+   2     0    0    0       0     0     0
+6개를 놓고 할당 실패: 허용된 노드에 빈 페이지가 없다
+노드 0에서 읽을 때 평균 거리 10.0, 평균 지연 90.0ns
+
+node pages  hit miss foreign local other
+   0     5    5    0       0     5     0
+   1     0    0    0       0     0     0
+   2     5    5    0       0     0     5
+노드 0에서 읽을 때 평균 거리 17.0, 평균 지연 145.0ns</code></pre></div>
+        <p>첫 번째 결과에 주의한다. <code>numa_hit</code>만 있고 <code>numa_miss</code>는 0인데도 평균 지연은 140ns다. 이 카운터는 할당할 때 원한 노드를 받았는지만 세고, 나중에 누가 읽는지는 모른다. 원격 접근이 많은지는 numastat만으로 판단할 수 없다.</p></li>
+
+      <li><h3>실제 노드를 묻는 코드를 읽고 저장해 둔다</h3>
+        <p>Linux에서 돌릴 코드다. <code>move_pages</code>에 <code>nodes</code>를 NULL로 주면 페이지를 옮기지 않고 지금 있는 노드 번호를 알려 준다. 오늘은 저장만 하고 Day 8에 만드는 VM에서 빌드한다.</p>
+        <div class="code"><span class="file">labs/day02/wherepage.c</span><pre><code>// 할당 직후와 memset 이후에 각 페이지가 어느 노드에 있는지 묻는다. Linux 전용.
+// 빌드: cc -O2 -Wall -o wherepage wherepage.c -lnuma   (Debian/Ubuntu: libnuma-dev)
+// 사용: ./wherepage [노드]
+#include &lt;numa.h&gt;
+#include &lt;numaif.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;unistd.h&gt;
+
+#define NP 8
+
+static void show(const char *tag, char *buf, long page) {
+    void *addr[NP];
+    int status[NP];
+    for (int i = 0; i &lt; NP; i++) addr[i] = buf + i * page;
+    if (move_pages(0, NP, addr, NULL, status, 0) != 0) { perror("move_pages"); return; }
+    printf("%-13s", tag);
+    for (int i = 0; i &lt; NP; i++) {
+        if (status[i] &lt; 0) printf("  -");          /* 음수면 아직 페이지가 없다 */
+        else printf(" %2d", status[i]);
+    }
+    printf("\n");
+}
+
+int main(int argc, char **argv) {
+    if (numa_available() &lt; 0) { fprintf(stderr, "NUMA API를 쓸 수 없다\n"); return 1; }
+    int node = argc &gt; 1 ? atoi(argv[1]) : 0;
+    if (node &lt; 0 || node &gt; numa_max_node()) { fprintf(stderr, "없는 노드다\n"); return 1; }
+
+    long page = sysconf(_SC_PAGESIZE);
+    size_t len = NP * (size_t)page;
+    char *buf = numa_alloc_onnode(len, node);
+    if (!buf) { fprintf(stderr, "할당 실패\n"); return 1; }
+
+    show("after alloc", buf, page);
+    memset(buf, 1, len);
+    show("after memset", buf, page);
+    for (int n = 0; n &lt;= numa_max_node(); n++)
+        printf("distance %d -&gt; %d: %d\n", node, n, numa_distance(node, n));
+    numa_free(buf, len);
+    return 0;
+}</code></pre></div>
+        <div class="out">노드가 하나인 VM에서 예상하는 출력:<pre><code>after alloc    -  -  -  -  -  -  -  -
+after memset   0  0  0  0  0  0  0  0
+distance 0 -&gt; 0: 10</code></pre></div>
+        <p>노드를 지정한 할당도 직후에는 페이지가 없다. <code>numa_alloc_onnode</code>는 주소 범위에 정책을 붙여 두는 일이고, 배치는 역시 첫 쓰기에서 일어난다.</p></li>
+
+      <li><h3>결과를 기록한다</h3>
+        <div class="code"><pre><code>./labs/day02/numasim 0 0 inter:0,2 10 | tee labs/day02/numasim.txt
+git add labs/day02/*.c labs/day02/numasim.txt
+git commit -m "Day 2: NUMA 첫 접근 확인과 배치 시뮬레이터"</code></pre></div></li>
+    </ol>
+    <div class="try">
+      <h3>직접 바꿔 볼 것</h3>
+      <ul>
+        <li><code>numasim.c</code>에 가중 번갈아 놓기 <code>winter:3,1</code>을 추가한다. 노드 0에 3개, 노드 2에 1개씩 놓는 정책이다. 페이지 8개를 놓고 노드 0에서 읽으면 평균 지연이 117.5ns가 나와야 한다.</li>
+        <li><code>firsttouch.c</code>에서 <code>p[i] = 1</code>을 두 페이지에 한 번만 하도록 바꾼다. RSS가 절반만 느는지 보고, 페이지가 접근한 곳에만 붙는다는 설명과 맞춰 본다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="quiz">
+  <div class="wrap">
+    <h2>확인 문제</h2>
+    <div class="quiz">
+      <div class="q"><p>1. 데몬이 시작할 때 메인 스레드가 1GB 버퍼 풀을 0으로 채우고, 이후 두 소켓의 작업 스레드가 나눠 쓴다. 한쪽 소켓의 스레드만 느리다. 원인과 고칠 방법은?</p>
+        <details><summary>답 보기</summary><p>첫 접근을 메인 스레드가 했기 때문에 풀 전체가 메인 스레드의 노드에 놓였다. 다른 소켓의 스레드는 원격 접근을 한다. 작업 스레드를 노드에 고정하고 각자 쓸 구역을 직접 초기화하게 하거나, 구역마다 <code>numa_alloc_onnode</code>로 노드를 지정한다.</p></details></div>
+      <div class="q"><p>2. CXL 노드 2의 지연을 재려고 한다. <code>--preferred=2</code>와 <code>--membind=2</code> 중 무엇을 써야 하며, 이유는?</p>
+        <details><summary>답 보기</summary><p><code>--membind=2</code>다. preferred는 노드 2에 자리가 없으면 조용히 다른 노드의 페이지를 섞어 주므로 측정값이 무엇을 잰 것인지 알 수 없게 된다. membind는 다른 노드를 쓰지 않아 문제가 실패로 드러난다. CPU 위치도 측정에 영향을 주므로 <code>--cpunodebind=0</code>으로 함께 고정한다.</p></details></div>
+      <div class="q"><p>3. 거리 표에서 노드 0→1은 21, 노드 0→0은 10이다. 원격 접근이 정확히 2.1배 느리다고 말해도 되는가?</p>
+        <details><summary>답 보기</summary><p>안 된다. 거리는 펌웨어가 제공한 상대값이라 가까운 순서를 정하는 데는 쓸 수 있지만 측정된 지연은 아니다. 실제 비율은 Day 1의 포인터 추적 벤치마크를 노드별로 고정해 돌려서 얻는다.</p></details></div>
+    </div>
+  </div>
+</section>
+
+<section class="more">
+  <div class="wrap">
+    <h2>더 보기</h2>
+    <ul>
+      <li><a href="https://docs.kernel.org/admin-guide/mm/numa_memory_policy.html">Linux 커널 문서: NUMA Memory Policy</a> — 정책의 적용 범위와 우선순위, 각 모드의 동작.</li>
+      <li><a href="https://man7.org/linux/man-pages/man8/numactl.8.html">numactl(8)</a>, <a href="https://man7.org/linux/man-pages/man3/numa.3.html">numa(3)</a> — 명령 옵션과 libnuma 함수 설명서.</li>
+      <li><a href="https://docs.kernel.org/admin-guide/mm/numaperf.html">Linux 커널 문서: NUMA Memory Performance</a> — 거리 대신 지연과 대역폭을 보여 주는 sysfs 속성.</li>
+    </ul>
+    <p class="license">실습 코드는 이 저장소의 일부로 자유롭게 고쳐 쓴다. 그림과 시뮬레이터의 거리·지연은 예시이며 실제 값은 시스템마다 다르다. 정책 설명은 커널 문서 7.4판과 2026년 12월에 확인한 man page를 기준으로 했다.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p class="nextup">다음: Day 3 PCIe 기초 — 장치는 설정 공간과 BAR로 주소 창을 열고, DMA로 호스트 메모리를 직접 읽고 쓴다.</p>
+  <nav class="top" style="border:0;padding-left:0"><a data-nav="prev" hidden>← 이전</a><a class="home" href="../">목록</a><a data-nav="next" hidden>다음 →</a></nav>
+</footer>
+
+<script src="../assets/lesson.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+
+// 예시 시스템: labs/day02/numasim.c와 같은 값이다.
+const DIST = [[10, 21, 24], [21, 10, 34], [24, 34, 10]];
+const LAT = [[90, 140, 200], [140, 90, 260]]; // [읽는 노드][페이지가 있는 노드] ns
+const NODES = [
+  {n: '노드 0', sub: 'CPU 0-3 · DRAM', cap: 8, used: 2, x: 16, y: 16, w: 280, h: 154, cols: 4, fw: 56, gap: 8, fy: 78},
+  {n: '노드 1', sub: 'CPU 4-7 · DRAM', cap: 8, used: 2, x: 384, y: 16, w: 280, h: 154, cols: 4, fw: 56, gap: 8, fy: 78},
+  {n: '노드 2', sub: 'CPU 없음 · CXL 메모리', cap: 12, used: 0, x: 16, y: 246, w: 280, h: 122, cols: 6, fw: 36, gap: 6, fy: 44}
+];
+
+const S = {pred: null, init: 1, read: 1, pol: 'local', tgt: 0, set: [0, 1], n: 6, sel: 1};
+
+const near = k => [0, 1, 2].sort((a, b) => DIST[k][a] - DIST[k][b]);
+
+// 첫 접근 순서대로 페이지를 놓는다
+function place() {
+  const free = NODES.map(d => d.cap - d.used);
+  const st = NODES.map(() => ({p: 0, hit: 0, miss: 0, foreign: 0, local: 0, other: 0}));
+  const pages = [];
+  const set = S.pol === 'local' ? [S.init] : S.pol === 'inter' ? S.set : [S.tgt];
+  let fail = false;
+  for (let i = 0; i < S.n; i++) {
+    const want = set[i % set.length];
+    const order = S.pol === 'bind' ? [want] : near(want);
+    const got = order.find(k => free[k] > 0);
+    if (got === undefined) { fail = true; break; }
+    free[got]--;
+    st[got].p++;
+    if (got === want) st[got].hit++;
+    else { st[got].miss++; st[want].foreign++; }
+    if (got === S.init) st[got].local++;
+    else st[got].other++;
+    pages.push({i, want, got});
+  }
+  return {st, pages, fail, free};
+}
+
+const NS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function draw(r) {
+  const svg = $('map');
+  svg.replaceChildren();
+  const g = el('g', {class: S.pred === null ? 'veil' : ''});
+
+  // 읽는 스레드의 load가 지나가는 링크
+  const c01 = S.read === 0 ? r.st[1].p : r.st[0].p + r.st[2].p;
+  const c02 = r.st[2].p;
+  g.append(el('line', {class: 'link' + (c01 ? ' on' : ''), x1: 300, y1: 95, x2: 380, y2: 95}));
+  g.append(el('text', {class: 'linkt', x: 340, y: 82, 'text-anchor': 'middle'}, '소켓 링크'));
+  g.append(el('text', {class: 'linkn', x: 340, y: 116, 'text-anchor': 'middle'}, c01 + '개'));
+  g.append(el('line', {class: 'link' + (c02 ? ' on' : ''), x1: 156, y1: 174, x2: 156, y2: 242}));
+  g.append(el('text', {class: 'linkt', x: 170, y: 204}, 'CXL 링크'));
+  g.append(el('text', {class: 'linkn', x: 170, y: 222}, c02 + '개'));
+
+  NODES.forEach((d, k) => {
+    const box = el('g', {class: 'node' + (S.sel === k ? ' on' : ''), 'data-node': k,
+      tabindex: S.pred === null ? -1 : 0, role: 'button', 'aria-pressed': S.sel === k,
+      'aria-label': `${d.n}, ${d.sub}, 이번에 놓인 페이지 ${r.st[k].p}개`});
+    box.append(el('rect', {class: 'nbox', x: d.x, y: d.y, width: d.w, height: d.h, rx: 8}));
+    box.append(el('text', {class: 'nt', x: d.x + 16, y: d.y + 26}, d.n));
+    box.append(el('text', {class: 'ns', x: d.x + 74, y: d.y + 26}, d.sub));
+    if (k === S.init) {
+      box.append(el('rect', {class: 'chip init', x: d.x + 16, y: d.y + 40, width: 106, height: 26, rx: 13}));
+      box.append(el('text', {class: 'chipt', x: d.x + 69, y: d.y + 57, 'text-anchor': 'middle'}, '처음 쓰는 T'));
+    }
+    if (k === S.read) {
+      box.append(el('rect', {class: 'chip read', x: d.x + 132, y: d.y + 40, width: 92, height: 26, rx: 13}));
+      box.append(el('text', {class: 'chipt read', x: d.x + 178, y: d.y + 57, 'text-anchor': 'middle'}, '읽는 T'));
+    }
+    const mine = r.pages.filter(p => p.got === k);
+    for (let f = 0; f < d.cap; f++) {
+      const x = d.x + 16 + (f % d.cols) * (d.fw + d.gap);
+      const y = d.y + d.fy + Math.floor(f / d.cols) * 34;
+      const p = f < d.used ? null : mine[f - d.used];
+      const cls = f < d.used ? ' used' : p ? (p.got === p.want ? ' hit' : ' miss') : '';
+      box.append(el('rect', {class: 'fr' + cls, x, y, width: d.fw, height: 26, rx: 4}));
+      if (p) box.append(el('text', {class: 'fn', x: x + d.fw / 2, y: y + 18, 'text-anchor': 'middle'}, p.i + 1));
+    }
+    const pick = () => {
+      S.sel = k;
+      render();
+      const again = svg.querySelector(`[data-node="${k}"]`);
+      if (again) again.focus();
+    };
+    box.addEventListener('click', pick);
+    box.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); }
+    });
+    g.append(box);
+  });
+
+  // 거리 표: 읽는 스레드의 행을 강조한다
+  const ox = 446, oy = 284, cw = 70, ch = 28;
+  g.append(el('text', {class: 'nt', x: 384, y: 250}, '거리 표'));
+  g.append(el('text', {class: 'ns', x: 446, y: 250}, '행: 읽는 쪽, 열: 메모리'));
+  for (let c = 0; c < 3; c++) {
+    g.append(el('text', {class: 'ns', x: ox + cw * c + cw / 2, y: oy - 8, 'text-anchor': 'middle'}, '노드 ' + c));
+  }
+  g.append(el('rect', {class: 'rowhl', x: ox, y: oy + ch * S.read, width: cw * 3, height: ch}));
+  for (let a = 0; a < 3; a++) {
+    g.append(el('text', {class: 'ns', x: 388, y: oy + ch * a + 19}, '노드 ' + a));
+    for (let c = 0; c < 3; c++) {
+      g.append(el('rect', {class: 'cell', x: ox + cw * c, y: oy + ch * a, width: cw, height: ch}));
+      const on = a === S.read && r.st[c].p > 0;
+      g.append(el('text', {class: 'dv' + (on ? ' on' : ''), x: ox + cw * c + cw / 2, y: oy + ch * a + 19, 'text-anchor': 'middle'}, DIST[a][c]));
+    }
+  }
+  svg.append(g);
+}
+
+function why(k, r) {
+  const s = r.st[k];
+  if (s.p === 0) {
+    return S.pol === 'bind'
+      ? `membind에 노드 ${S.tgt}만 있어서, 노드 ${S.tgt}가 꽉 차도 여기는 쓰지 않는다.`
+      : '정책이 원한 노드가 아니고, 다른 노드에서 넘어온 페이지도 없다.';
+  }
+  const parts = [];
+  if (s.hit > 0) {
+    parts.push({
+      local: '처음 쓴 스레드가 이 노드에서 돌고 있었다. malloc을 부른 스레드나 나중에 읽는 스레드의 위치는 상관없다.',
+      bind: 'membind가 이 노드만 허용했다. 처음 쓴 스레드의 위치는 상관없다.',
+      pref: 'preferred가 이 노드를 먼저 쓰라고 했다.',
+      inter: '페이지 단위로 돌아가며 놓는 순서에 이 노드가 들어 있다.'
+    }[S.pol]);
+  }
+  if (s.miss > 0) {
+    const from = r.st.map((t, i) => t.foreign > 0 ? i : -1).filter(i => i >= 0);
+    parts.push(`노드 ${from.join(', ')}에 빈 페이지가 없어 거리가 가까운 순서에 따라 ${s.miss}개가 여기로 넘어왔다.`);
+  }
+  if (s.foreign > 0) parts.push(`빈 페이지가 떨어져 ${s.foreign}개는 다른 노드로 넘어갔다.`);
+  if (r.fail && S.pol === 'bind' && k === S.tgt) parts.push('빈 페이지가 떨어졌지만 다른 노드로 넘어갈 수 없어 할당이 실패했다.');
+  return parts.join(' ');
+}
+
+function command() {
+  const flag = {
+    local: '--localalloc',
+    bind: '--membind=' + S.tgt,
+    pref: '--preferred=' + S.tgt,
+    inter: '--interleave=' + S.set.join(',')
+  }[S.pol];
+  if (S.init === S.read) return `numactl --cpunodebind=${S.init} ${flag} ./app`;
+  return `numactl ${flag} ./app  /* 코드에서 numa_run_on_node(${S.init})로 초기화하고, 읽는 스레드는 numa_run_on_node(${S.read}) */`;
+}
+
+function press(id, v) {
+  document.querySelectorAll('#' + id + ' button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === String(v)));
+}
+
+function render() {
+  const r = place(), open = S.pred !== null, d = NODES[S.sel], s = r.st[S.sel];
+  press('init', S.init);
+  press('read', S.read);
+  press('pol', S.pol);
+  press('tgt', S.tgt);
+  press('set', S.set.join(','));
+  $('tgt').hidden = !(S.pol === 'bind' || S.pol === 'pref');
+  $('set').hidden = S.pol !== 'inter';
+  $('n').value = S.n;
+  $('no').textContent = S.n + '개';
+  $('play').disabled = !open;
+
+  const cnt = r.pages.length;
+  const avg = cnt ? r.pages.reduce((a, p) => a + LAT[S.read][p.got], 0) / cnt : 0;
+  $('now').innerHTML = !open
+    ? '<span>먼저</span>위에서 예측을 고르면 페이지가 놓인 자리가 보인다.'
+    : `<span>평균 ${avg.toFixed(1)}ns</span>모두 로컬일 때(90ns)의 ${(avg / 90).toFixed(2)}배. ` +
+      `노드 0에 ${r.st[0].p}개, 노드 1에 ${r.st[1].p}개, 노드 2에 ${r.st[2].p}개.` +
+      (r.fail ? ` ${cnt + 1}번째 페이지에서 할당이 실패했다.` : '');
+
+  $('ns').innerHTML = r.st.map((t, k) => '<tr><td>노드 ' + k + '</td>' +
+    [t.hit, t.miss, t.foreign, t.local, t.other].map(v => '<td>' + (open ? v : '–') + '</td>').join('') + '</tr>').join('');
+
+  $('dName').textContent = d.n;
+  $('dMod').textContent = d.sub + (open ? ` · 남은 빈 페이지 ${r.free[S.sel]}개 (전체 ${d.cap}개)` : ` · 전체 ${d.cap}페이지`);
+  $('dCnt').textContent = open ? `${s.p}개 (원한 대로 ${s.hit}개, 넘어온 것 ${s.miss}개)` : '예측을 고르면 보인다.';
+  $('dLat').textContent = `노드 ${S.read}에서 거리 ${DIST[S.read][S.sel]}, load 한 번 ${LAT[S.read][S.sel]}ns (예시값)`;
+  $('dWhy').textContent = open ? why(S.sel, r) : '예측을 고르면 보인다.';
+  $('dCmd').textContent = command();
+  $('dHook').textContent = `cat /sys/devices/system/node/node${S.sel}/numastat`;
+  draw(r);
+}
+
+// 한 페이지씩 다시 놓기
+let timer = null, goal = 0;
+function stop() {
+  if (timer === null) return;
+  clearInterval(timer);
+  timer = null;
+}
+$('play').addEventListener('click', () => {
+  if (S.pred === null) return;
+  if (timer !== null) { stop(); S.n = goal; render(); return; }
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { render(); return; }
+  goal = S.n;
+  S.n = 1;
+  render();
+  timer = setInterval(() => {
+    if (S.n >= goal) { stop(); return; }
+    S.n++;
+    render();
+  }, 450);
+});
+
+function onPick(id, fn) {
+  $(id).addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (timer !== null) { stop(); S.n = goal; }
+    fn(b.dataset.v);
+    render();
+  });
+}
+onPick('init', v => { S.init = +v; });
+onPick('read', v => { S.read = +v; });
+onPick('pol', v => { S.pol = v; });
+onPick('tgt', v => { S.tgt = +v; S.sel = +v; });
+onPick('set', v => { S.set = v.split(',').map(Number); });
+$('n').addEventListener('input', e => { stop(); S.n = +e.target.value; render(); });
+
+$('pred').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]');
+  if (!b) return;
+  stop();
+  S.pred = +b.dataset.p;
+  document.querySelectorAll('#pred button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  const lead = {
+    0: '노드 1이다. malloc을 부른 쪽을 떠올리기 쉽지만, ',
+    1: '맞다. ',
+    2: '노드 1이다. 반씩 놓이는 것은 interleave 정책을 걸었을 때고, '
+  }[S.pred];
+  $('verdict').textContent = lead +
+    `malloc은 주소만 예약했고 물리 페이지는 처음 쓴 스레드의 노드에서 나왔다. 노드 1에서 읽으면 load 한 번이 ${LAT[1][1]}ns인데, 노드 0에 놓였다면 ${LAT[1][0]}ns였을 것이다(예시값). 이제 읽는 스레드만 노드 0으로 옮겨 페이지가 따라가는지 본다.`;
+  Object.assign(S, {init: 1, read: 1, pol: 'local', n: 6, sel: 1});
+  render();
+});
+
+render();
+}
+</script>
+</body>
+</html>
