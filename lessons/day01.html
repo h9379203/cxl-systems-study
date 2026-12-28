@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Day 1. 메모리 계층과 지연시간 · CXL 시스템 SW 56일</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Noto+Sans+KR:wght@400;700;900&family=Sofia+Sans+Condensed:wght@800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/lesson.css">
+<style>
+/* 이 교안 전용: 지연 곡선 그림 */
+#chart{max-width:680px}
+.ax{stroke:var(--line);stroke-width:1}
+.axl{font-size:11px;fill:var(--mut)}
+.band{opacity:.55}
+.band.b0{fill:var(--u)}.band.b1{fill:transparent}
+.bandl{font-size:12px;font-weight:600;fill:var(--mut)}
+.curve{fill:none;stroke:var(--ink);stroke-width:2.5;stroke-linejoin:round}
+.dot{fill:var(--bg);stroke:var(--ink);stroke-width:1.5;cursor:pointer}
+.dot.on{fill:var(--ac);stroke:var(--ac)}
+.cursor{stroke:var(--ac);stroke-width:1.5;stroke-dasharray:4 4}
+.extra{fill:none;stroke:var(--ac2);stroke-width:2;stroke-dasharray:6 5}
+.ctl[hidden]{display:none}
+.veil{filter:blur(6px);opacity:.35;pointer-events:none}
+.pred{border:2px solid var(--ac);border-radius:8px;padding:6px 16px 12px;margin:0 0 16px}
+.pred p{margin:8px 0}
+.pred .ctl{margin:6px 0 0}
+.verdict{font-weight:600;min-height:1.6em}
+.tier{display:flex;flex-wrap:wrap;gap:0;margin:8px 0 18px}
+.tier span{padding:10px 14px;border-top:4px solid var(--kt);font:600 15px/1.3 "Instrument Sans","Noto Sans KR",sans-serif}
+.tier span:nth-child(5),.tier span:nth-child(6){border-color:var(--ac)}
+.tier small{display:block;font-weight:400;color:var(--kmut)}
+</style>
+</head>
+<body>
+<nav class="top"><a class="home" href="../">CXL 시스템 SW 56일</a><span>Day 1 / 56 · 1주차</span><span class="sp"></span><a data-nav="prev" hidden>← 이전</a><a data-nav="next" hidden>다음 →</a></nav>
+
+<header class="wrap">
+  <p class="kicker">Day 1 · 메모리 계층과 지연시간</p>
+  <h1>같은 load 명령도 데이터가 어디 있느냐에 따라 백 배 넘게 느려진다</h1>
+  <p class="lead">먼저 <b>예측</b>을 고른 뒤 슬라이더로 작업 집합 크기를 바꾸면, load 한 번에 걸리는 시간과 데이터가 머무는 층이 함께 바뀐다. <b>x86 서버</b>로 바꾸고 놓을 곳을 고르면 CXL 메모리가 계층의 어디에 끼는지 보인다.</p>
+  <ul class="meta">
+    <li><span class="lab">오늘 목표</span><ul>
+      <li>캐시·DRAM의 지연 차이를 포인터 추적 벤치마크로 직접 잰다</li>
+      <li>작업 집합 크기와 지연 곡선의 계단을 캐시 크기와 연결해 읽는다</li>
+      <li>CXL 메모리가 로컬 DRAM과 원격 NUMA 노드 사이 어디쯤에 오는지 이해한다</li></ul></li>
+    <li><span class="lab">예상 시간</span>60분</li>
+    <li><span class="lab">준비물</span>Xcode Command Line Tools(clang). 내려받을 파일 없음. 실행 중 최대 약 1GB 메모리 사용</li>
+  </ul>
+</header>
+
+<main>
+<div class="wrap stage">
+  <div>
+    <div class="pred" id="pred">
+      <p><b>예측 먼저.</b> 무작위 순서로 연결된 리스트를 따라가며 load를 반복한다. 리스트 전체 크기를 128KB에서 512MB로 키우면 load 한 번이 대략 몇 배 느려질까?</p>
+      <div class="ctl" role="group" aria-label="예측">
+        <button data-p="2">약 2배</button>
+        <button data-p="10">약 10배</button>
+        <button data-p="100">약 100배 이상</button>
+      </div>
+      <p class="verdict" id="verdict" aria-live="polite"></p>
+    </div>
+    <div class="ctl" id="prof" role="group" aria-label="시스템">
+      <button data-f="m4" aria-pressed="true">Apple M4 (측정 예)</button>
+      <button data-f="x86" aria-pressed="false">x86 서버 (문헌 예시)</button>
+    </div>
+    <div class="ctl hidden" id="place" role="group" aria-label="큰 데이터를 놓을 곳" hidden>
+      <button data-w="local" aria-pressed="true">로컬 DRAM</button>
+      <button data-w="remote" aria-pressed="false">원격 NUMA 노드</button>
+      <button data-w="cxl" aria-pressed="false">CXL 메모리</button>
+    </div>
+    <label class="slider">작업 집합 크기 <output id="szo">1MB</output>
+      <input type="range" id="sz" min="0" max="18" step="1" value="8" aria-label="작업 집합 크기">
+    </label>
+    <p class="now" id="now" aria-live="polite"></p>
+    <figure>
+      <svg id="chart" viewBox="0 0 680 360" role="img" aria-label="작업 집합 크기에 따른 load 지연 곡선"></svg>
+      <figcaption id="cap">가로축은 리스트 전체 크기(로그), 세로축은 load 한 번의 지연(ns, 로그). 점을 누르면 그 크기로 옮긴다.</figcaption>
+    </figure>
+  </div>
+  <aside class="det" aria-live="polite">
+    <h2 id="dName">L2 캐시</h2>
+    <p class="mod" id="dMod"></p>
+    <dl>
+      <dt>이 크기에서 load 한 번</dt><dd id="dLat"></dd>
+      <dt>왜 이 값인가</dt><dd id="dWhy"></dd>
+      <dt>C 코드로 보면</dt><dd id="dC"></dd>
+      <dt>확인할 것</dt><dd class="hook" id="dHook"></dd>
+    </dl>
+  </aside>
+</div>
+
+<section class="dark">
+  <div class="wrap">
+    <h2>메모리 계층은 한 칸 내려갈 때마다 크기는 늘고 속도는 한 자릿수씩 떨어진다</h2>
+    <p class="sub">CPU 가까이에는 작고 빠른 저장소, 멀리에는 크고 느린 저장소가 있다. 프로그램이 같은 데이터를 다시 쓰는 성질(지역성) 덕분에 이 구조가 잘 돌아간다. 아래 수치는 x86 서버 기준의 대략적인 예시다.</p>
+    <div class="tier">
+      <span>L1 캐시<small>수십 KB · 약 1ns</small></span>
+      <span>L2 캐시<small>1~2MB · 약 4ns</small></span>
+      <span>L3 캐시<small>수십 MB · 약 15ns</small></span>
+      <span>로컬 DRAM<small>수백 GB · 약 90ns</small></span>
+      <span>원격 NUMA 노드<small>다른 소켓 · 약 140ns</small></span>
+      <span>CXL 메모리<small>PCIe 슬롯 · 약 170~250ns</small></span>
+    </div>
+    <p>CXL 메모리는 DRAM 모듈을 메모리 컨트롤러가 아니라 PCIe 물리 계층 위의 CXL 링크 너머에 둔다. 그래서 CPU 입장에서는 load/store로 바로 접근하는 <b>바이트 단위 메모리</b>인데, 링크와 장치 컨트롤러를 한 번 더 거치는 만큼 로컬 DRAM보다 느리다. 연구 문헌은 이 차이를 대략 원격 NUMA 노드 접근과 비슷한 수준으로 보고한다.</p>
+    <p class="note">SSD는 이 표에 없다. SSD는 블록 단위로 읽고 쓰며 OS의 I/O 경로를 지나고 지연도 수십 μs 단위다. CXL 메모리는 page cache 같은 I/O 경로 없이 CPU 캐시 라인 단위로 접근된다는 점이 다르다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>포인터 추적은 프리페처를 속여 순수한 지연만 남긴다</h2>
+    <p class="sub">배열을 순서대로 읽으면 CPU가 다음 주소를 미리 가져와(프리페치) 지연이 가려진다. 측정하려면 다음 주소를 이전 load가 끝나야 알 수 있게 만들어야 한다.</p>
+    <div class="cmp">
+      <div><h3>순차 배열 합</h3>
+        <p><code>for (i...) s += a[i];</code></p>
+        <p>주소가 규칙적이라 하드웨어 프리페처가 미리 가져온다. 여러 load가 겹쳐서 진행되므로 대역폭을 재는 셈이 된다.</p></div>
+      <div><h3>무작위 원형 리스트 추적</h3>
+        <p><code>for (i...) p = p-&gt;next;</code></p>
+        <p>다음 주소가 직전 load의 결과다. load가 하나씩 차례로 끝나야 하므로, 걸린 시간을 횟수로 나누면 load 한 번의 지연이 된다. 순서를 섞어 두면 프리페처도 맞히지 못한다.</p></div>
+    </div>
+    <div class="steps" style="margin-top:24px">
+      <div class="st"><div class="who">1단계</div><div class="what">노드 n개 할당</div><p>노드 하나를 캐시 라인 크기(64바이트)로 맞춘다.</p></div>
+      <div class="st"><div class="who">2단계</div><div class="what">순서 섞기</div><p>Fisher-Yates로 섞은 순서대로 next를 이어 원형으로 만든다.</p></div>
+      <div class="st"><div class="who">3단계</div><div class="what">데우고 재기</div><p>한 바퀴 돌린 뒤, 2천만 번 따라가는 시간을 잰다.</p></div>
+      <div class="st"><div class="who">4단계</div><div class="what">크기를 두 배씩</div><p>4KB부터 512MB까지 늘리며 계단이 생기는 곳을 찾는다.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="lab">
+  <div class="wrap">
+    <h2>실습: 내 Mac의 메모리 계층을 직접 잰다</h2>
+    <p class="sub">저장소 루트(<code>~/cxl-systems-study</code>)에서 진행한다. Linux VM은 Day 8부터 쓴다. 오늘은 Mac에서 바로 돌린다.</p>
+    <ol class="lab">
+      <li><h3>캐시 크기부터 확인한다</h3>
+        <p>macOS는 <code>sysctl</code>로 캐시 정보를 준다. Apple Silicon은 성능 코어(perflevel0)와 효율 코어(perflevel1)의 캐시 크기가 다르다.</p>
+        <div class="code"><pre><code>sysctl hw.cachelinesize hw.perflevel0.l1dcachesize hw.perflevel0.l2cachesize hw.memsize</code></pre></div>
+        <div class="out">M4에서 본 예:<pre><code>hw.cachelinesize: 128
+hw.perflevel0.l1dcachesize: 131072
+hw.perflevel0.l2cachesize: 16777216
+hw.memsize: 25769803776</code></pre></div>
+        <p>성능 코어 L1D는 128KB, L2는 16MB다. 캐시 라인은 128바이트로, x86의 64바이트보다 크다.</p></li>
+      <li><h3>벤치마크 코드를 연다</h3>
+        <p>저장소에 이미 들어 있다. 핵심은 <code>build()</code>가 만드는 무작위 원형 리스트와, 측정 루프를 시계 호출 밖으로 옮기지 못하게 하는 <code>g_escape</code>다.</p>
+        <div class="code"><span class="file">labs/day01/chase.c</span><pre><code>// 포인터 추적으로 메모리 계층별 지연시간을 잰다.
+// 사용: ./chase [최대 MB]   (기본 512)
+#define _POSIX_C_SOURCE 199309L
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;time.h&gt;
+
+#define LINE 64                      /* 캐시 라인 크기(바이트) */
+typedef struct node { struct node *next; char pad[LINE - sizeof(void *)]; } node;
+
+/* 배열 주소를 전역에 흘려 두면, 컴파일러가 측정 루프를 시계 호출 밖으로 옮기지 못한다. */
+node *volatile g_escape;
+
+static double now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &amp;t);
+    return t.tv_sec * 1e9 + t.tv_nsec;
+}
+
+/* n개 노드를 무작위 순서의 원형 리스트로 잇는다. 하드웨어 프리페처가 다음 주소를 맞히지 못하게 한다. */
+static node *build(size_t n) {
+    node *a = aligned_alloc(LINE, n * sizeof(node));
+    size_t *idx = malloc(n * sizeof(size_t));
+    if (!a || !idx) { perror("alloc"); exit(1); }
+    for (size_t i = 0; i &lt; n; i++) idx[i] = i;
+    for (size_t i = n - 1; i &gt; 0; i--) {             /* Fisher-Yates 섞기 */
+        size_t j = (size_t)rand() % (i + 1);
+        size_t t = idx[i]; idx[i] = idx[j]; idx[j] = t;
+    }
+    for (size_t i = 0; i &lt; n; i++) a[idx[i]].next = &amp;a[idx[(i + 1) % n]];
+    free(idx);
+    return a;
+}
+
+int main(int argc, char **argv) {
+    size_t max_mb = argc &gt; 1 ? strtoul(argv[1], NULL, 10) : 512;
+    srand(1);
+    printf("%10s %10s\n", "크기", "ns/load");
+    for (size_t kb = 4; kb &lt;= max_mb * 1024; kb *= 2) {
+        size_t n = kb * 1024 / sizeof(node);
+        node *a = build(n);
+        node *p = a;
+        g_escape = a;
+        size_t steps = 20u * 1000 * 1000;
+        for (size_t i = 0; i &lt; n; i++) p = p-&gt;next;  /* 한 바퀴 돌려 캐시·TLB를 데운다 */
+        double t0 = now_ns();
+        for (size_t i = 0; i &lt; steps; i++) p = p-&gt;next;
+        double t1 = now_ns();
+        g_escape = p;                                /* 루프 결과를 써서 지우지 못하게 */
+        if (kb &lt; 1024) printf("%8zuKB %10.2f\n", kb, (t1 - t0) / steps);
+        else           printf("%8zuMB %10.2f\n", kb / 1024, (t1 - t0) / steps);
+        free(a);
+    }
+    return 0;
+}</code></pre></div>
+        <p class="note"><code>g_escape</code>가 없으면 어떻게 될까. 배열 <code>a</code>가 함수 밖으로 새지 않으면 컴파일러는 <code>clock_gettime</code>이 그 메모리를 건드릴 수 없다고 보고, 측정 루프를 두 시계 호출 바깥으로 옮길 수 있다. 실제로 이 줄 없이 <code>-O2</code>로 빌드하면 모든 크기가 0.00ns로 나온다.</p></li>
+      <li><h3>빌드하고 돌린다</h3>
+        <p>512MB까지 도는 데 M4에서 15초 안팎 걸린다.</p>
+        <div class="code"><pre><code>cd labs/day01
+clang -O2 -std=c11 -Wall -Wextra -o chase chase.c
+./chase 512</code></pre></div>
+        <div class="out">M4(메모리 24GB)에서 측정한 예:<pre><code>      크기    ns/load
+       4KB       1.33
+      32KB       0.79
+     128KB       0.71
+     256KB       5.15
+       2MB       5.91
+       8MB       6.81
+      16MB      13.25
+      32MB      66.85
+     128MB      95.32
+     512MB     104.16</code></pre></div>
+        <p>128KB까지는 1ns 아래, 256KB부터 16MB 근처까지는 5~7ns, 32MB를 넘기면 100ns 안팎으로 뛴다. 계단 위치가 1번에서 본 L1(128KB)·L2(16MB) 크기와 맞는다. 16~32MB 구간의 중간값은 L2를 넘친 데이터 일부가 칩 안의 다른 캐시에 걸리는 구간으로 보인다. 4~8KB가 오히려 느린 것은 측정 시작 직후 CPU 클럭이 올라가는 시간이 섞이기 때문이다.</p></li>
+      <li><h3>결과를 기록한다</h3>
+        <p>측정값은 이후 Day 7(주간 실습)과 Day 14(CXL 노드와 비교)에서 다시 쓴다. 저장소에 남겨 둔다.</p>
+        <div class="code"><pre><code>./chase 512 | tee m4-latency.txt
+git add m4-latency.txt &amp;&amp; git commit -m "Day 1: M4 포인터 추적 지연 측정"</code></pre></div></li>
+    </ol>
+    <div class="try">
+      <h3>직접 바꿔 볼 것</h3>
+      <ul>
+        <li><code>LINE</code>을 128로 바꿔 다시 잰다. M4의 캐시 라인은 128바이트라서, 64바이트 노드 두 개가 한 라인을 나눠 쓰던 상태가 없어진다. 어느 구간의 값이 달라지는지 본다.</li>
+        <li><code>build()</code>의 섞기를 지우고(순서대로 연결) 다시 잰다. 512MB에서도 지연이 크게 줄어든다면 그게 프리페처의 효과다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="quiz">
+  <div class="wrap">
+    <h2>확인 문제</h2>
+    <div class="quiz">
+      <div class="q"><p>1. 리스트를 순서대로 연결하면 512MB에서도 지연이 크게 줄어드는 이유는?</p>
+        <details><summary>답 보기</summary><p>다음 노드 주소가 일정한 간격으로 늘어나므로 하드웨어 프리페처가 다음 캐시 라인을 미리 가져온다. load가 겹쳐 진행되어 DRAM 지연이 가려진다. 지연을 재려면 다음 주소를 예측할 수 없게 섞어야 한다.</p></details></div>
+      <div class="q"><p>2. 어떤 서비스의 작업 집합이 로컬 DRAM에 다 들어가지 않아 일부를 CXL 메모리에 두려고 한다. 어떤 데이터를 CXL 쪽에 두는 것이 유리한가?</p>
+        <details><summary>답 보기</summary><p>자주 접근하지 않는 차가운(cold) 데이터다. 자주 쓰는 뜨거운(hot) 데이터는 로컬 DRAM에 두고, 덜 쓰는 데이터를 느린 계층으로 내리면 평균 지연이 적게 늘어난다. 이것이 메모리 계층화(tiering)의 기본 생각이며 Day 6과 Day 34에서 다룬다.</p></details></div>
+      <div class="q"><p>3. 측정 루프를 <code>for (i...) p = p-&gt;next;</code>로 썼다. 같은 2천만 번 load인데 순차 배열 합보다 시간이 훨씬 오래 걸리는 근본 이유를 한 문장으로 쓰면?</p>
+        <details><summary>답 보기</summary><p>각 load의 주소가 직전 load의 결과에 의존해서(데이터 의존성) CPU가 여러 load를 동시에 진행할 수 없기 때문이다. 순차 합은 주소를 미리 알 수 있어 여러 load가 겹친다.</p></details></div>
+    </div>
+  </div>
+</section>
+
+<section class="more">
+  <div class="wrap">
+    <h2>더 보기</h2>
+    <ul>
+      <li><a href="https://docs.kernel.org/driver-api/cxl/index.html">Linux 커널 문서: Compute Express Link</a> — 커널의 CXL 드라이버 문서 묶음. Day 30에서 자세히 읽는다.</li>
+      <li><a href="https://arxiv.org/abs/2203.00241">Pond: CXL-Based Memory Pooling Systems for Cloud Platforms (ASPLOS 2023)</a> — 클라우드에서 CXL 메모리의 지연과 활용을 측정한 논문.</li>
+      <li><a href="https://arxiv.org/abs/2206.02878">TPP: Transparent Page Placement for CXL-Enabled Tiered-Memory (ASPLOS 2023)</a> — 뜨거운·차가운 페이지를 계층 사이로 옮기는 커널 기법.</li>
+    </ul>
+    <p class="license">실습 코드는 이 저장소의 일부로 자유롭게 고쳐 쓴다. 그림의 x86 서버 수치는 문헌과 일반적인 범위를 바탕으로 한 예시이며, 실제 값은 CPU·메모리·장치마다 다르다.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p class="nextup">다음: Day 2 NUMA 기초 — 메모리가 여러 노드로 나뉠 때 운영체제는 어느 노드에서 페이지를 줄지 어떻게 정하는가.</p>
+  <nav class="top" style="border:0;padding-left:0"><a data-nav="prev" hidden>← 이전</a><a class="home" href="../">목록</a><a data-nav="next" hidden>다음 →</a></nav>
+</footer>
+
+<script src="../assets/lesson.js"></script>
+<script>
+{
+// 작업 집합 크기: 4KB × 2^i (i = 0..18, 4KB ~ 1GB)
+const SIZES = Array.from({length: 19}, (_, i) => 4 * 2 ** i); // KB
+const fmt = kb => kb < 1024 ? kb + 'KB' : (kb < 1048576 ? kb / 1024 + 'MB' : kb / 1048576 + 'GB');
+
+// Apple M4 측정 예(labs/day01/chase.c, 1GB는 측정하지 않아 512MB 값을 이어 그림)
+const M4 = [1.33, 1.40, 0.97, 0.79, 0.71, 0.71, 5.15, 4.83, 4.85, 5.91, 6.89, 6.81, 13.25, 66.85, 85.63, 95.32, 99.81, 104.16, 104.16];
+
+// 계층 정보: [이름, 최대 KB(이하), 설명 키]
+const TIERS = {
+  m4: [
+    {n: 'L1 데이터 캐시', max: 128, why: '성능 코어 L1D가 128KB라서 리스트 전체가 L1에 들어간다. load 한 번이 몇 클럭이면 끝난다.', c: '작은 구조체 배열, 스택 변수, 방금 쓴 버퍼', hook: 'sysctl hw.perflevel0.l1dcachesize'},
+    {n: 'L2 캐시', max: 16384, why: 'L1을 넘쳤지만 성능 코어 클러스터가 함께 쓰는 L2(16MB) 안에 있다. L1보다 몇 배 느리지만 DRAM보다 훨씬 빠르다.', c: '수 MB짜리 해시 테이블, 이미지 한 장', hook: 'sysctl hw.perflevel0.l2cachesize'},
+    {n: 'L2 경계 구간', max: 32768, why: 'L2를 넘친 일부가 칩 안의 다른 캐시에 걸리거나 DRAM까지 가는 구간이다. 측정값이 계단 중간에 걸린다.', c: '수십 MB 인덱스, 큰 행렬의 일부', hook: '16MB와 32MB 사이를 더 잘게 나눠 재 보기'},
+    {n: 'DRAM (통합 메모리)', max: Infinity, why: '캐시를 모두 넘쳐 load마다 DRAM까지 다녀온다. 지연이 약 100ns로 L1보다 백 배 넘게 길다.', c: '수백 MB 이상의 데이터, DB 버퍼 풀', hook: 'vm_stat으로 메모리 압박 보기'}],
+  x86: [
+    {n: 'L1 데이터 캐시', max: 32, why: '코어마다 수십 KB. load 한 번이 4~5클럭 정도다.', c: '스택, 작은 구조체 배열', hook: 'lscpu | grep L1d'},
+    {n: 'L2 캐시', max: 1024, why: '코어마다 1~2MB. L1보다 약 3~4배 느리다.', c: '수백 KB 버퍼, 작은 해시 테이블', hook: 'lscpu | grep L2'},
+    {n: 'L3 캐시', max: 32768, why: '소켓 안의 코어들이 함께 쓰는 수십 MB. 코어 사이 거리 때문에 L2보다 몇 배 느리다.', c: '수 MB~수십 MB 인덱스', hook: 'lscpu | grep L3'},
+    {n: '메인 메모리', max: Infinity, why: '', c: '수백 MB 이상의 데이터', hook: ''}]
+};
+const X86 = {l1: 1.2, l2: 4, l3: 15};
+const FAR = {
+  local: {n: '로컬 DRAM', lat: 90, why: '같은 소켓의 메모리 컨트롤러에 붙은 DRAM이다. 캐시를 모두 넘치면 여기까지 온다.', hook: 'numactl --hardware'},
+  remote: {n: '원격 NUMA 노드', lat: 140, why: '다른 소켓의 메모리다. 소켓 사이 연결(UPI 등)을 한 번 건너야 해서 로컬보다 느리다. Day 2에서 다룬다.', hook: 'numactl --membind=1 ./chase'},
+  cxl: {n: 'CXL 메모리', lat: 200, why: 'PCIe 슬롯의 CXL 장치에 달린 DRAM이다. CPU가 load/store로 바로 접근하지만 CXL 링크와 장치 컨트롤러를 거쳐 로컬보다 느리다. 문헌은 대략 원격 NUMA 접근과 비슷한 수준(이 그림은 200ns로 둔 예시)으로 보고한다.', hook: 'cxl list -M (Day 11)'}
+};
+
+let S = {f: 'm4', w: 'local', i: 8, pred: null};
+
+function latOf(f, w, i) {
+  const kb = SIZES[i];
+  if (f === 'm4') return M4[i];
+  if (kb <= 32) return X86.l1;
+  if (kb <= 1024) return X86.l2;
+  if (kb <= 32768) return X86.l3;
+  return FAR[w].lat;
+}
+function tierOf(f, w, i) {
+  const kb = SIZES[i];
+  const t = TIERS[f].find(t => kb <= t.max);
+  if (f === 'x86' && t.max === Infinity) return {n: FAR[w].n, why: FAR[w].why, c: t.c, hook: FAR[w].hook};
+  return t;
+}
+
+// 그림 좌표: x = 크기(로그2), y = 지연(로그10, 0.5~300ns)
+const W = 680, H = 360, L = 56, R = 16, T = 18, B = 44;
+const xs = i => L + (W - L - R) * i / 18;
+const ys = v => T + (H - T - B) * (1 - (Math.log10(v) - Math.log10(0.5)) / (Math.log10(300) - Math.log10(0.5)));
+const NS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function draw() {
+  const svg = document.getElementById('chart');
+  svg.replaceChildren();
+  const g = el('g', {class: S.pred ? '' : 'veil'});
+  // 계층 띠
+  let start = 0;
+  TIERS[S.f].forEach((t, k) => {
+    let end = SIZES.findIndex(kb => kb > t.max);
+    if (end < 0) end = 19;
+    if (end <= start) return;
+    const x0 = k === 0 ? L : (xs(start - 1) + xs(start)) / 2, x1 = end >= 19 ? W - R : (xs(end - 1) + xs(end)) / 2;
+    g.append(el('rect', {class: 'band b' + (k % 2), x: x0, y: T, width: x1 - x0, height: H - T - B}));
+    const name = (S.f === 'x86' && t.max === Infinity) ? FAR[S.w].n : t.n;
+    g.append(el('text', {class: 'bandl', x: x0 + 6, y: T + 14}, name.replace(' 데이터', '')));
+    start = end;
+  });
+  // 축
+  g.append(el('line', {class: 'ax', x1: L, y1: H - B, x2: W - R, y2: H - B}));
+  g.append(el('line', {class: 'ax', x1: L, y1: T, x2: L, y2: H - B}));
+  [1, 10, 100].forEach(v => {
+    g.append(el('line', {class: 'ax', x1: L - 4, y1: ys(v), x2: W - R, y2: ys(v), 'stroke-dasharray': '2 4'}));
+    g.append(el('text', {class: 'axl', x: L - 8, y: ys(v) + 4, 'text-anchor': 'end'}, v + 'ns'));
+  });
+  [0, 4, 8, 12, 16, 18].forEach(i => g.append(el('text', {class: 'axl', x: xs(i), y: H - B + 18, 'text-anchor': 'middle'}, fmt(SIZES[i]))));
+  // 비교용 점선: x86에서 고른 곳이 로컬이 아니면 로컬 곡선을 함께 그린다
+  if (S.f === 'x86' && S.w !== 'local') {
+    const pts = SIZES.map((_, i) => xs(i) + ',' + ys(latOf('x86', 'local', i))).join(' ');
+    g.append(el('polyline', {class: 'extra', points: pts}));
+  }
+  const pts = SIZES.map((_, i) => xs(i) + ',' + ys(latOf(S.f, S.w, i))).join(' ');
+  g.append(el('polyline', {class: 'curve', points: pts}));
+  g.append(el('line', {class: 'cursor', x1: xs(S.i), y1: T, x2: xs(S.i), y2: H - B}));
+  SIZES.forEach((kb, i) => {
+    const d = el('circle', {class: 'dot' + (i === S.i ? ' on' : ''), cx: xs(i), cy: ys(latOf(S.f, S.w, i)), r: i === S.i ? 7 : 4.5,
+      tabindex: S.pred ? 0 : -1, role: 'button', 'aria-label': fmt(kb) + ' 선택'});
+    const pick = () => { S.i = i; render(); };
+    d.addEventListener('click', pick);
+    d.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    g.append(d);
+  });
+  svg.append(g);
+}
+
+function render() {
+  const lat = latOf(S.f, S.w, S.i), t = tierOf(S.f, S.w, S.i), base = latOf(S.f, S.w, 5);
+  document.getElementById('sz').value = S.i;
+  document.getElementById('szo').textContent = fmt(SIZES[S.i]);
+  document.querySelectorAll('#prof button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === S.f));
+  document.querySelectorAll('#place button').forEach(b => b.setAttribute('aria-pressed', b.dataset.w === S.w));
+  const place = document.getElementById('place');
+  place.hidden = S.f !== 'x86';
+  place.classList.toggle('hidden', S.f !== 'x86');
+  document.getElementById('now').innerHTML = S.pred
+    ? `<span>${fmt(SIZES[S.i])}</span>${t.n}에 머문다. load 한 번 ${lat.toFixed(lat < 10 ? 2 : 0)}ns, 128KB일 때의 ${(lat / base).toFixed(1)}배.`
+    : '<span>먼저</span>위에서 예측을 고르면 곡선이 보인다.';
+  document.getElementById('dName').textContent = t.n;
+  document.getElementById('dMod').textContent = (S.f === 'm4' ? 'Apple M4 측정 예' : 'x86 서버 예시') + ' · 작업 집합 ' + fmt(SIZES[S.i]);
+  document.getElementById('dLat').textContent = `${lat.toFixed(lat < 10 ? 2 : 0)}ns` + (S.f === 'm4' ? ' (측정값)' : ' (예시값)');
+  document.getElementById('dWhy').textContent = t.why;
+  document.getElementById('dC').textContent = t.c;
+  document.getElementById('dHook').textContent = t.hook;
+  document.getElementById('cap').textContent = S.f === 'x86' && S.w !== 'local'
+    ? '실선은 큰 데이터를 ' + FAR[S.w].n + '에 둔 경우, 점선은 로컬 DRAM에 둔 경우다. 캐시에 들어가는 크기에서는 둘이 같다.'
+    : '가로축은 리스트 전체 크기(로그), 세로축은 load 한 번의 지연(ns, 로그). 점을 누르면 그 크기로 옮긴다.';
+  draw();
+}
+
+document.getElementById('sz').addEventListener('input', e => { S.i = +e.target.value; render(); });
+document.getElementById('prof').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { S.f = b.dataset.f; render(); } });
+document.getElementById('place').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { S.w = b.dataset.w; render(); } });
+document.getElementById('pred').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]');
+  if (!b) return;
+  S.pred = +b.dataset.p;
+  document.querySelectorAll('#pred button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  const r = M4[17] / M4[5];
+  document.getElementById('verdict').textContent = (S.pred === 100 ? '맞다. ' : '실제로는 더 크다. ') +
+    `M4에서 128KB는 ${M4[5]}ns, 512MB는 ${M4[17]}ns로 약 ${Math.round(r)}배다. 데이터가 L1에서 DRAM까지 내려가기 때문이다.`;
+  S.i = 17;
+  render();
+});
+render();
+}
+</script>
+</body>
+</html>
