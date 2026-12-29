@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Day 3. PCIe 기초: 링크·BAR·MMIO·DMA · CXL 시스템 SW 56일</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Noto+Sans+KR:wght@400;700;900&family=Sofia+Sans+Condensed:wght@800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/lesson.css">
+<style>
+/* 이 교안 전용: 호스트와 장치 사이 패킷 그림 */
+.ctl[hidden],label.slider[hidden]{display:none}
+.pred{border:2px solid var(--ac);border-radius:8px;padding:6px 16px 12px;margin:0 0 16px}
+.pred p{margin:8px 0}
+.pred .ctl{margin:6px 0 0}
+.verdict{font-weight:600;min-height:1.6em}
+.glab{font-size:13px;font-weight:600;color:var(--mut);margin:8px 0 4px}
+.scroll{overflow-x:auto}
+@media(max-width:600px){#pic{min-width:560px}}
+.zone{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:5 5}
+.zonel{font-size:13px;font-weight:600;fill:var(--mut)}
+.box{cursor:pointer}
+.box rect{fill:var(--u);stroke:var(--line);stroke-width:1.5}
+.box.on rect{stroke:var(--ac);stroke-width:3}
+.box.sel rect{stroke:var(--ac2);stroke-width:3}
+.box .t{font-size:15px;font-weight:600;fill:var(--ink)}
+.box .s{font-size:12px;fill:var(--mut)}
+.wire{stroke:var(--line);stroke-width:2}
+.path{stroke:var(--ac);stroke-width:2.5;fill:none}
+.head{fill:var(--ac)}
+.tlp{font-size:13px;font-weight:600;fill:var(--ac);stroke:var(--bg);stroke-width:4;paint-order:stroke}
+.pkt{fill:var(--ac);stroke:var(--bg);stroke-width:2}
+.cap{font-size:13px;font-weight:600;fill:var(--ink)}
+.small{font-size:12px;fill:var(--mut)}
+.tbar{fill:var(--mut);opacity:.55}
+.tbar.on{fill:var(--ac);opacity:1}
+.val{font-size:13px;font-weight:600;fill:var(--ink)}
+.tick{stroke:var(--line);stroke-width:1}
+.veil{filter:blur(7px);opacity:.3}
+.bit rect{stroke:var(--line);stroke-width:1;fill:var(--ul)}
+.bit.fix rect{fill:var(--u);stroke-dasharray:2 2}
+.bit text{font-size:13px;font-weight:600;fill:var(--ink)}
+.bit.fix text{fill:var(--mut);font-weight:400}
+.br{stroke:var(--ac);stroke-width:2.5}
+.br.fx{stroke:var(--mut)}
+.form{font-size:14px;font-weight:600;fill:var(--ink)}
+</style>
+</head>
+<body>
+<nav class="top"><a class="home" href="../">CXL 시스템 SW 56일</a><span>Day 3 / 56 · 1주차</span><span class="sp"></span><a data-nav="prev" hidden>← 이전</a><a data-nav="next" hidden>다음 →</a></nav>
+
+<header class="wrap">
+  <p class="kicker">Day 3 · PCIe 기초: 링크·BAR·MMIO·DMA</p>
+  <h1>레지스터 읽기 한 번은 링크 왕복이라서, 큰 데이터는 장치가 직접 나른다</h1>
+  <p class="lead">먼저 <b>예측</b>을 고르면 세 가지 전송 방식의 시간이 드러난다. 그다음 방식과 크기를 바꾸고 단계를 넘기면, 어떤 패킷이 어느 방향으로 가고 CPU가 어디서 멈추는지 보인다.</p>
+  <ul class="meta">
+    <li><span class="lab">오늘 목표</span><ul>
+      <li>설정 공간에서 BAR 크기를 알아내고 주소를 배치하는 순서를 설명한다</li>
+      <li>MMIO 읽기·쓰기와 DMA의 비용 차이를 패킷 수와 왕복 수로 계산한다</li>
+      <li>장치와 호스트의 대화를 소켓 통신에 대응시켜 정리한다</li></ul></li>
+    <li><span class="lab">예상 시간</span>80분</li>
+    <li><span class="lab">준비물</span>Xcode Command Line Tools(clang), 이미 설치한 QEMU(qemu-system-x86_64). 내려받을 파일 없음. Linux VM도 필요 없다</li>
+  </ul>
+</header>
+
+<main>
+<div class="wrap stage">
+  <div>
+    <div class="pred" id="pred">
+      <p><b>예측 먼저.</b> 장치 안에 4KB 데이터가 있다. CPU가 레지스터를 4바이트씩 읽어 가져올 수도 있고, 장치가 DMA로 호스트 메모리에 직접 써 줄 수도 있다. 링크 왕복은 800ns(예시), 링크는 PCIe 4.0 x4다. DMA가 대략 몇 배 빠를까?</p>
+      <div class="ctl" role="group" aria-label="예측">
+        <button data-p="2">약 2배</button>
+        <button data-p="20">약 20배</button>
+        <button data-p="400">수백 배</button>
+      </div>
+      <p class="verdict" id="verdict" aria-live="polite"></p>
+    </div>
+
+    <p class="glab">무엇을 볼까</p>
+    <div class="ctl" id="mode" role="group" aria-label="대화 방식">
+      <button data-m="cfg" aria-pressed="false">BAR 크기 재기</button>
+      <button data-m="rd" aria-pressed="true">MMIO 읽기</button>
+      <button data-m="wr" aria-pressed="false">MMIO 쓰기</button>
+      <button data-m="dma" aria-pressed="false">DMA</button>
+    </div>
+    <div class="ctl" id="barsz" role="group" aria-label="장치가 원하는 BAR 크기" hidden>
+      <button data-b="12" aria-pressed="false">4KB 창</button>
+      <button data-b="16" aria-pressed="false">64KB 창</button>
+      <button data-b="20" aria-pressed="true">1MB 창</button>
+      <button data-b="24" aria-pressed="false">16MB 창</button>
+    </div>
+    <div class="ctl" id="link" role="group" aria-label="링크 세대와 폭">
+      <button data-g="3" aria-pressed="false">3.0</button>
+      <button data-g="4" aria-pressed="true">4.0</button>
+      <button data-g="5" aria-pressed="false">5.0</button>
+      <button data-l="4" aria-pressed="true">x4</button>
+      <button data-l="16" aria-pressed="false">x16</button>
+    </div>
+    <label class="slider" id="szl">옮길 크기 <output id="szo">4KB</output>
+      <input type="range" id="sz" min="0" max="9" step="1" value="5" aria-label="옮길 크기">
+    </label>
+    <div class="ctl" role="group" aria-label="단계 이동">
+      <button id="prev">이전 단계</button>
+      <button id="next" class="go">다음 단계</button>
+      <button id="play">재생</button>
+    </div>
+    <p class="now" id="now" aria-live="polite"></p>
+    <figure>
+      <div class="scroll"><svg id="pic" viewBox="0 0 680 460" role="group" aria-label="호스트와 PCIe 장치 사이의 패킷 흐름"></svg></div>
+      <figcaption id="cap"></figcaption>
+    </figure>
+  </div>
+  <aside class="det" aria-live="polite">
+    <h2 id="dName"></h2>
+    <p class="mod" id="dMod"></p>
+    <dl>
+      <dt>무슨 일을 하나</dt><dd id="dWhat"></dd>
+      <dt>소켓 통신에 빗대면</dt><dd id="dSock"></dd>
+      <dt>드라이버 코드에서는</dt><dd id="dCode"></dd>
+      <dt>드는 비용</dt><dd class="hook" id="dCost"></dd>
+    </dl>
+  </aside>
+</div>
+
+<section class="dark">
+  <div class="wrap">
+    <h2>PCIe는 여럿이 나눠 쓰는 버스가 아니라 두 끝점을 잇는 패킷 링크다</h2>
+    <p class="sub">이름은 옛 PCI 버스를 이어받았지만 구조는 스위치드 네트워크에 가깝다. 장치마다 호스트로 가는 전용 링크가 있고, 그 위로 TLP(Transaction Layer Packet)라는 패킷이 양방향으로 동시에 오간다.</p>
+    <div class="steps">
+      <div class="st"><div class="who">트랜잭션 계층</div><div class="what">TLP</div><p>"이 주소를 읽어라", "이 주소에 써라" 같은 요청과 그 응답이다. 직접 설계하던 바이너리 프로토콜의 메시지에 해당한다.</p></div>
+      <div class="st"><div class="who">데이터 링크 계층</div><div class="what">순서 번호와 재전송</div><p>TLP에 순서 번호와 CRC를 붙이고 ACK·NAK로 다시 보낸다. TCP가 하던 일을 하드웨어가 링크 구간마다 한다.</p></div>
+      <div class="st"><div class="who">물리 계층</div><div class="what">레인</div><p>송신 한 쌍, 수신 한 쌍이 레인 하나다. x4는 4개, x16은 16개를 묶어 바이트를 나눠 싣는다.</p></div>
+    </div>
+    <h3>x16 링크 한 방향의 대역폭</h3>
+    <div class="bars">
+      <div class="bar"><div class="lab"><b>PCIe 3.0</b><span>레인당 8GT/s · 약 15.8GB/s</span></div><div class="tr"><div class="fl" style="width:25%"></div></div></div>
+      <div class="bar"><div class="lab"><b>PCIe 4.0</b><span>레인당 16GT/s · 약 31.5GB/s</span></div><div class="tr"><div class="fl" style="width:50%"></div></div></div>
+      <div class="bar"><div class="lab"><b>PCIe 5.0</b><span>레인당 32GT/s · 약 63.0GB/s</span></div><div class="tr"><div class="fl" style="width:100%"></div></div></div>
+    </div>
+    <p>세 세대 모두 130비트를 보내 128비트를 전하므로, 대역폭은 <code>GT/s × 레인 수 × 128/130 ÷ 8</code>로 계산한다. x4라면 위 값의 4분의 1이다. TLP 헤더 몫은 여기서 또 빠진다.</p>
+    <p class="note">세대가 올라가면 대역폭은 두 배가 되지만 왕복 지연은 그만큼 줄지 않는다. 그림에서 링크를 5.0 x16으로 올려도 MMIO 읽기 막대는 거의 그대로다. 네트워크에서 회선을 증설해도 RTT가 남는 것과 같다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>창의 크기는 장치가 정하고, 창의 위치는 호스트가 정한다</h2>
+    <p class="sub">장치에는 표준 형식의 명함이 하나 있다. 설정 공간(configuration space)이다. 호스트는 이것만 읽어도 어떤 장치인지, 주소 창이 얼마나 필요한지 알 수 있다.</p>
+    <table>
+      <thead><tr><th>오프셋</th><th>이름</th><th>하는 일</th></tr></thead>
+      <tbody>
+        <tr><td><code>0x00</code></td><td>Vendor ID, Device ID</td><td>어떤 장치인지 알려 준다. 커널은 이 값으로 드라이버를 고른다</td></tr>
+        <tr><td><code>0x04</code></td><td>Command</td><td>비트 1은 메모리 창을 열고, 비트 2는 장치가 먼저 요청을 보내는 것(버스 마스터)을 허용한다</td></tr>
+        <tr><td><code>0x10</code>~<code>0x24</code></td><td>BAR0~BAR5</td><td>장치가 열어 달라고 요청하는 주소 창. 32비트씩 6칸이고 64비트 BAR는 두 칸을 쓴다</td></tr>
+      </tbody>
+    </table>
+    <p>크기를 묻는 방법이 독특하다. BAR에 1을 가득 쓰고 다시 읽으면, 장치가 해석하는 상위 주소 비트만 1로 남는다. 1MB 창이라면 하위 20비트가 0으로 고정되어 <code>0xFFF00000</code>이 돌아온다. 하위 4비트는 종류 표시이므로 지우고, 나머지를 뒤집어 1을 더하면 크기가 된다. 그림의 <b>BAR 크기 재기</b>에서 창 크기를 바꿔 가며 확인할 수 있다.</p>
+    <p>크기가 2의 거듭제곱이고 위치가 그 크기에 정렬되기 때문에, 장치는 상위 비트만 비교하면 자기 주소인지 알 수 있다. 나머지 하위 비트가 창 안의 오프셋이다.</p>
+    <p class="note">설정 공간은 옛 PCI에서 256바이트였고 PCIe에서 4096바이트로 늘었다. CXL 장치도 같은 설정 공간과 BAR로 자신을 알린다. Day 4의 CXL.io가 이 경로를 그대로 쓴다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>쓰기는 보내고 잊지만, 읽기는 답이 올 때까지 CPU를 세운다</h2>
+    <p class="sub">BAR 창에 대한 load와 store가 MMIO다. C 코드로는 둘 다 포인터 접근처럼 보이지만 링크에서는 전혀 다르게 움직인다.</p>
+    <div class="cmp">
+      <div><h3>쓰기: posted</h3>
+        <p><code>writel(v, bar + 0x04);</code></p>
+        <p>MWr 패킷 하나로 끝난다. 응답이 없으므로 CPU는 도착을 기다리지 않고 다음 명령으로 간다. <code>send()</code>가 돌아왔다고 상대가 받은 것은 아닌 상황과 같다.</p></div>
+      <div><h3>읽기: non-posted</h3>
+        <p><code>v = readl(bar + 0x04);</code></p>
+        <p>MRd 패킷이 가고, 값을 담은 CplD 패킷이 돌아와야 load가 끝난다. 요청 하나를 보내고 <code>recv()</code>에서 멈추는 동기 RPC다. 여러 번 읽으면 왕복이 그대로 쌓인다.</p></div>
+    </div>
+    <p>쓰기가 실제로 도착했는지 확인해야 할 때는 같은 장치의 레지스터를 한 번 읽는다. 읽기는 앞서 보낸 쓰기를 추월하지 못하므로, 읽기 응답이 왔다면 쓰기도 장치에 도착한 것이다. 장치를 리셋하고 일정 시간을 기다리는 코드에서 이 읽기를 빼먹으면, 기다리는 시간이 쓰기가 도착하기 전부터 흘러간다.</p>
+    <p class="note">드라이버가 일반 포인터 대신 <code>readl</code>과 <code>writel</code>을 쓰는 이유는 접근 폭과 순서를 지키기 위해서다. 컴파일러가 레지스터 접근을 합치거나 순서를 바꾸면 장치의 동작이 달라진다. 이름과 의미는 docs.kernel.org의 Linux 7.4 문서를 기준으로 확인했다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>DMA에서는 장치가 클라이언트가 되어 호스트 메모리에 요청을 보낸다</h2>
+    <p class="sub">MMIO에서는 CPU가 요청하고 장치가 답한다. DMA에서는 역할이 뒤집힌다. CPU는 할 일을 적어 두고 신호만 보내며, 패킷은 장치가 만든다.</p>
+    <table>
+      <thead><tr><th>PCIe</th><th>소켓 통신</th><th>다른 점</th></tr></thead>
+      <tbody>
+        <tr><td>설정 공간 읽기</td><td>접속 직후의 버전·기능 협상</td><td>형식이 표준이라 모든 장치에 같은 코드로 묻는다</td></tr>
+        <tr><td>BAR에 주소 쓰기</td><td><code>bind()</code>로 주소 배정</td><td>장치가 고르지 않고 호스트가 정해 준다</td></tr>
+        <tr><td>MMIO 읽기</td><td>동기 요청·응답</td><td>멈추는 곳이 시스템 콜이 아니라 load 명령 하나다</td></tr>
+        <tr><td>MMIO 쓰기</td><td>응답 없는 단방향 메시지</td><td>링크가 순서와 재전송을 보장한다</td></tr>
+        <tr><td>디스크립터 링과 도어벨</td><td>공유 큐에 넣고 상대를 깨우기</td><td>큐는 호스트 메모리에, 깨우는 신호는 BAR에 있다</td></tr>
+        <tr><td>MSI 인터럽트</td><td><code>epoll</code>의 읽기 가능 알림</td><td>이것도 정해진 주소로 가는 메모리 쓰기 패킷이다</td></tr>
+      </tbody>
+    </table>
+    <h3>같은 버퍼를 부르는 주소가 셋이다</h3>
+    <div class="bufs">
+      <div><div class="big">가상 주소</div><p>드라이버 코드가 쓰는 포인터다. BAR는 <code>ioremap</code>이나 <code>pci_iomap</code>으로 매핑해야 이 주소가 생긴다.</p></div>
+      <div><div class="big">CPU 물리 주소</div><p>CPU가 메모리 버스에 내보내는 주소다. BAR 창도 이 공간의 한 구간을 차지하며 <code>/proc/iomem</code>에 보인다.</p></div>
+      <div><div class="big">버스 주소</div><p>장치가 DMA 패킷에 적는 주소다. IOMMU가 있으면 물리 주소와 다를 수 있어 DMA API가 돌려준 값을 써야 한다.</p></div>
+    </div>
+    <p>포인터를 상대 프로세스에 그대로 보내면 의미가 없는 것과 같은 이유로, 가상 주소를 장치에 넘기면 안 된다. 변환은 Day 25에서 DMA API로 직접 다룬다.</p>
+    <p class="note">장치 메모리를 BAR로 열어 두면 CPU가 load로 읽을 수는 있다. 하지만 보통 캐시하지 않는 매핑이어서 읽을 때마다 링크를 왕복한다. CXL.mem은 장치 메모리를 캐시 가능한 일반 메모리로 다루게 해 이 제약을 푼다. Day 4에서 이어진다.</p>
+  </div>
+</section>
+
+<section id="lab">
+  <div class="wrap">
+    <h2>실습: 운영체제 없이 PCI 장치 하나를 직접 깨운다</h2>
+    <p class="sub">저장소 루트(<code>~/cxl-systems-study</code>)에서 진행한다. QEMU에는 드라이버 교육용 PCI 장치 <code>edu</code>가 들어 있다. 여기에 QEMU의 시험용 통로인 qtest를 붙이면, 게스트 OS 없이 설정 공간과 레지스터를 한 줄씩 읽고 쓸 수 있다. macOS 커널은 건드리지 않는다.</p>
+    <ol class="lab">
+      <li><h3>edu 장치가 있는지 확인한다</h3>
+        <div class="code"><pre><code>mkdir -p labs/day03
+qemu-system-x86_64 --version
+qemu-system-x86_64 -device edu,help</code></pre></div>
+        <p>두 번째 명령이 <code>addr</code>, <code>dma_mask</code> 같은 속성 목록을 내면 된다. edu의 ID는 <code>1234:11e8</code>, BAR0은 1MB다. 실제 PCIe 링크를 흉내 내지는 않으므로 시간은 의미가 없고, 소프트웨어가 보는 순서만 확인한다.</p></li>
+
+      <li><h3>BAR 크기를 손으로 잰다</h3>
+        <p>x86에는 설정 공간에 접근하는 I/O 포트가 두 개 있다. <code>0xCF8</code>에 고를 위치를 쓰고 <code>0xCFC</code>로 값을 주고받는다. 위치 값은 비트 31이 사용 표시, 23~16이 버스, 15~11이 장치, 10~8이 함수, 하위 8비트가 오프셋이다. 버스 0의 장치 4라면 <code>0x80002000</code>부터다. 아래 파일에는 빈 줄을 넣지 않는다.</p>
+        <div class="code"><span class="file">labs/day03/bar.qtest</span><pre><code>outl 0xcf8 0x80002000
+inl 0xcfc
+outl 0xcf8 0x80002010
+outl 0xcfc 0xffffffff
+inl 0xcfc
+outl 0xcfc 0xe0000000
+outl 0xcf8 0x80002004
+outw 0xcfc 0x2
+readl 0xe0000000</code></pre></div>
+        <div class="code"><pre><code>qemu-system-x86_64 -M q35 -accel qtest -m 64 -display none -nodefaults \
+  -device edu,addr=4 -qtest stdio -qtest-log none &lt; labs/day03/bar.qtest</code></pre></div>
+        <div class="out">예상 출력(edu 문서의 레지스터 값 기준). 요청 한 줄에 응답 한 줄이다:<pre><code>OK
+OK 0x11e81234
+OK
+OK
+OK 0xfff00000
+OK
+OK
+OK
+OK 0x00000000010000ed</code></pre></div>
+        <p>응답이 다 나온 뒤에도 QEMU는 떠 있으므로 Ctrl-C로 끝낸다. 두 번째 줄은 장치 ID와 벤더 ID, 다섯 번째 줄은 크기를 묻는 답이다. 마지막 줄은 배치한 창의 0번 레지스터를 읽은 값으로, 앞의 <code>01</code>과 <code>00</code>은 버전이고 끝의 <code>00ed</code>는 edu 표시다.</p></li>
+
+      <li><h3>같은 일을 C로 하고 DMA까지 시킨다</h3>
+        <p>QEMU를 자식 프로세스로 띄우고 소켓 쌍으로 qtest 줄을 주고받는다. <code>main()</code>의 순서가 Day 26에서 쓸 PCI 드라이버 <code>probe</code>의 골격과 같다. edu에는 디스크립터 링이 없어서 주소와 길이를 레지스터에 바로 쓴다.</p>
+        <div class="code"><span class="file">labs/day03/eduprobe.c</span><pre><code>// QEMU의 edu PCI 장치를 게스트 OS 없이 다룬다. PCI 드라이버 probe의 순서를 손으로 밟는다.
+// 사용: ./eduprobe [nomaster]     nomaster를 주면 버스 마스터 비트를 켜지 않는다.
+#include &lt;signal.h&gt;
+#include &lt;stdarg.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;sys/socket.h&gt;
+#include &lt;sys/wait.h&gt;
+#include &lt;unistd.h&gt;
+
+#define CFG_DEV4 0x80002000u    /* 버스 0, 장치 4, 함수 0 */
+#define BAR0     0xE0000000u    /* 창을 놓을 물리 주소. 1MB에 정렬되어 있다 */
+#define RAM_A    0x01000000u    /* 보낼 버퍼(16MB 지점) */
+#define RAM_B    0x01100000u    /* 돌려받을 버퍼(17MB 지점) */
+#define EDU_BUF  0x00040000u    /* 장치 안의 4096바이트 버퍼 */
+#define WORDS    1024u
+
+static FILE *rx, *tx;
+static pid_t qemu;
+static unsigned n_rd, n_wr;     /* CPU가 한 MMIO 횟수 */
+
+static void stop_qemu(void) {
+    if (qemu &gt; 0) { kill(qemu, SIGTERM); waitpid(qemu, NULL, 0); }
+}
+
+static void start_qemu(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); exit(1); }
+    qemu = fork();
+    if (qemu &lt; 0) { perror("fork"); exit(1); }
+    if (qemu == 0) {
+        dup2(sv[1], 0);
+        dup2(sv[1], 1);
+        close(sv[0]);
+        close(sv[1]);
+        execlp("qemu-system-x86_64", "qemu-system-x86_64", "-M", "q35", "-accel", "qtest",
+               "-m", "64", "-display", "none", "-nodefaults", "-device", "edu,addr=4",
+               "-qtest", "stdio", "-qtest-log", "none", (char *)NULL);
+        perror("qemu-system-x86_64");
+        _exit(127);
+    }
+    close(sv[1]);
+    signal(SIGPIPE, SIG_IGN);
+    atexit(stop_qemu);
+    rx = fdopen(sv[0], "r");
+    tx = fdopen(dup(sv[0]), "w");
+    if (!rx || !tx) { perror("fdopen"); exit(1); }
+}
+
+/* 요청 한 줄을 보내고 "OK [값]" 한 줄을 받는다. */
+static uint64_t qt(const char *fmt, ...) {
+    char line[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(tx, fmt, ap);
+    va_end(ap);
+    fputc('\n', tx);
+    fflush(tx);
+    if (!fgets(line, sizeof line, rx) || strncmp(line, "OK", 2) != 0) {
+        fprintf(stderr, "QEMU가 OK로 답하지 않았다\n");
+        exit(1);
+    }
+    return strtoull(line + 2, NULL, 0);
+}
+
+static uint32_t cfg_rd(unsigned off) {
+    qt("outl 0xcf8 0x%x", CFG_DEV4 | off);
+    return (uint32_t)qt("inl 0xcfc");
+}
+static void cfg_wr(unsigned off, uint32_t v) {
+    qt("outl 0xcf8 0x%x", CFG_DEV4 | off);
+    qt("outl 0xcfc 0x%x", v);
+}
+static void set_command(unsigned v) {      /* 오프셋 0x04, 16비트 */
+    qt("outl 0xcf8 0x%x", CFG_DEV4 | 0x04u);
+    qt("outw 0xcfc 0x%x", v);
+}
+static uint32_t mmio_rd(unsigned off) { n_rd++; return (uint32_t)qt("readl 0x%x", BAR0 + off); }
+static void mmio_wr(unsigned off, uint32_t v) { n_wr++; qt("writel 0x%x 0x%x", BAR0 + off, v); }
+
+/* cmd: 1 = 시작, 2 = 장치에서 RAM으로. edu는 가상 시계로 100ms 뒤에 전송을 끝낸다. */
+static void dma(const char *name, uint32_t src, uint32_t dst, uint32_t cmd) {
+    mmio_wr(0x80, src);
+    mmio_wr(0x88, dst);
+    mmio_wr(0x90, WORDS * 4);
+    mmio_wr(0x98, cmd | 1);
+    int busy = mmio_rd(0x98) &amp; 1;
+    qt("clock_step 200000000");
+    int left = mmio_rd(0x98) &amp; 1;
+    printf("%s: 시작 직후 %s, 200ms 뒤 %s\n", name,
+           busy ? "진행 중" : "완료", left ? "진행 중" : "완료");
+}
+
+int main(int argc, char **argv) {
+    int master = !(argc &gt; 1 &amp;&amp; strcmp(argv[1], "nomaster") == 0);
+    start_qemu();
+
+    uint32_t id = cfg_rd(0x00);
+    printf("장치 ID: %04x:%04x\n", id &amp; 0xffffu, id &gt;&gt; 16);
+    if (id != 0x11e81234u) { fprintf(stderr, "edu 장치가 아니다\n"); return 1; }
+
+    set_command(0);                        /* 크기를 재는 동안 창을 닫아 둔다 */
+    cfg_wr(0x10, 0xffffffffu);
+    uint32_t back = cfg_rd(0x10);
+    uint32_t size = ~(back &amp; ~0xfu) + 1u;
+    printf("BAR0: 되읽은 값 0x%08x, 크기 %u바이트\n", back, size);
+    cfg_wr(0x10, BAR0);
+    set_command(0x2u | (master ? 0x4u : 0u));  /* 메모리 창 열기, 버스 마스터 허용 */
+
+    printf("식별 레지스터: 0x%08x\n", mmio_rd(0x00));
+    mmio_wr(0x04, 0x12345678u);
+    printf("반전 레지스터: 0x12345678 -&gt; 0x%08x\n", mmio_rd(0x04));
+
+    for (unsigned i = 0; i &lt; WORDS; i++)   /* CPU가 호스트 메모리에 보낼 데이터를 만든다 */
+        qt("writel 0x%x 0x%x", RAM_A + i * 4, 0xC0DE0000u + i);
+
+    n_rd = n_wr = 0;
+    dma("RAM -&gt; 장치 DMA", RAM_A, EDU_BUF, 0);
+    dma("장치 -&gt; RAM DMA", EDU_BUF, RAM_B, 2);
+    unsigned rd = n_rd, wr = n_wr, same = 0;
+
+    for (unsigned i = 0; i &lt; WORDS; i++)
+        same += (uint32_t)qt("readl 0x%x", RAM_B + i * 4) == 0xC0DE0000u + i;
+    printf("돌아온 데이터: %u/%u 워드 일치\n", same, WORDS);
+    printf("DMA 동안 CPU의 MMIO: 쓰기 %u번, 읽기 %u번\n", wr, rd);
+    return 0;
+}</code></pre></div>
+        <div class="code"><pre><code>clang -O2 -std=c11 -Wall -Wextra -o labs/day03/eduprobe labs/day03/eduprobe.c
+./labs/day03/eduprobe
+./labs/day03/eduprobe nomaster</code></pre></div>
+        <div class="out">첫 번째 실행의 예상 출력:<pre><code>장치 ID: 1234:11e8
+BAR0: 되읽은 값 0xfff00000, 크기 1048576바이트
+식별 레지스터: 0x010000ed
+반전 레지스터: 0x12345678 -&gt; 0xedcba987
+RAM -&gt; 장치 DMA: 시작 직후 진행 중, 200ms 뒤 완료
+장치 -&gt; RAM DMA: 시작 직후 진행 중, 200ms 뒤 완료
+돌아온 데이터: 1024/1024 워드 일치
+DMA 동안 CPU의 MMIO: 쓰기 8번, 읽기 4번</code></pre></div>
+        <p>8KB(왕복 4KB씩)를 옮기는 동안 CPU가 장치에 접근한 것은 12번뿐이다. <code>nomaster</code>로 돌리면 레지스터는 똑같이 읽히고 DMA도 "완료"라고 나오지만 일치하는 워드는 <code>0/1024</code>가 되어야 한다. 장치가 먼저 보내는 요청을 호스트가 받아 주지 않기 때문이다. Linux 드라이버에서 이 비트를 켜는 함수가 <code>pci_set_master()</code>다.</p></li>
+
+      <li><h3>비용 모델을 코드로 옮긴다</h3>
+        <p>위 그림의 막대를 그리는 식과 같다. TLP 하나에 붙는 부가 바이트(쓰기·읽기 요청 24, 응답 20)와 최대 페이로드 256바이트는 더 보기의 pcie-bench 논문 모델을 따랐다. 편도 400ns는 예시로 둔 값이다. 소프트웨어 비용과 링크 관리 패킷은 뺐다.</p>
+        <div class="code"><span class="file">labs/day03/xfer.c</span><pre><code>// PCIe 전송 비용 모델. 사용: ./xfer [세대 3|4|5] [레인 수]   (기본 4 4)
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define ONE_WAY 400.0           /* 편도 지연 ns, 예시값 */
+#define REQ     24.0            /* MWr·MRd 하나의 부가 바이트(64비트 주소) */
+#define CPL     20.0            /* 응답 하나의 부가 바이트 */
+#define MPS     256u            /* TLP 하나의 최대 페이로드 */
+
+int main(int argc, char **argv) {
+    int gen = argc &gt; 1 ? atoi(argv[1]) : 4, lanes = argc &gt; 2 ? atoi(argv[2]) : 4;
+    if (gen &lt; 3 || gen &gt; 5 || lanes &lt; 1 || lanes &gt; 16) {
+        fprintf(stderr, "사용: %s [3|4|5] [1~16]\n", argv[0]);
+        return 2;
+    }
+    double bw = (double)(1 &lt;&lt; gen) * lanes * 128 / 130 / 8;   /* GT/s는 8, 16, 32. 결과는 바이트/ns */
+    if (gen == 3) bw = 8.0 * lanes * 128 / 130 / 8;
+    static const size_t sizes[] = {4, 64, 4096, 65536, 1048576};
+
+    printf("%9s %13s %11s %10s %8s\n", "bytes", "mmio_rd_ns", "mmio_wr_ns", "dma_ns", "rd/dma");
+    for (size_t i = 0; i &lt; sizeof sizes / sizeof *sizes; i++) {
+        size_t s = sizes[i], n = (s + 3) / 4, k = (s + MPS - 1) / MPS;
+        double rd = n * (2 * ONE_WAY + (REQ + CPL + 4) / bw);  /* 왕복을 n번 반복 */
+        double wr = n * (REQ + 4) / bw + ONE_WAY;              /* 연달아 보낸다 */
+        double dma = 4 * ONE_WAY                               /* 도어벨, 요청, 응답, 데이터 */
+                   + ((REQ + 4) + REQ + (CPL + 16)             /* 디스크립터는 16바이트 */
+                      + s + k * REQ + (REQ + 4)) / bw;         /* 데이터, 완료 인터럽트 */
+        printf("%9zu %13.1f %11.1f %10.1f %8.1f\n", s, rd, wr, dma, rd / dma);
+    }
+    return 0;
+}</code></pre></div>
+        <div class="code"><pre><code>clang -O2 -std=c11 -Wall -Wextra -o labs/day03/xfer labs/day03/xfer.c
+./labs/day03/xfer 4 4 | tee labs/day03/xfer.txt</code></pre></div>
+        <div class="out">식으로 계산한 예상 출력:<pre><code>    bytes    mmio_rd_ns  mmio_wr_ns     dma_ns   rd/dma
+        4         806.1       403.6     1618.3      0.5
+       64       12897.5       456.9     1625.9      7.9
+     4096      825440.0      4040.0     2183.5    378.0
+    65536    13207040.0     58640.0    10714.7   1232.6
+  1048576   211312640.0    932240.0   147214.7   1435.4</code></pre></div>
+        <p>4바이트에서는 DMA가 오히려 두 배 느리다. 준비에 드는 왕복이 데이터보다 비싸기 때문이다. 그래서 제어와 상태 확인은 MMIO로, 데이터는 DMA로 나누는 구조가 흔하다.</p>
+        <p class="note">Day 1에서 잰 M4의 DRAM 지연은 약 100ns였다. 이 모델의 레지스터 읽기 한 번은 그 8배다. 장치 상태를 레지스터가 아니라 호스트 메모리에 써 주게 하면 CPU는 가까운 메모리만 읽으면 된다.</p></li>
+
+      <li><h3>결과를 기록한다</h3>
+        <div class="code"><pre><code>./labs/day03/eduprobe | tee labs/day03/eduprobe.txt
+git add labs/day03/*.c labs/day03/*.txt labs/day03/bar.qtest
+git commit -m "Day 3: edu 장치 BAR·DMA 확인과 PCIe 비용 모델"</code></pre></div></li>
+    </ol>
+    <div class="try">
+      <h3>직접 바꿔 볼 것</h3>
+      <ul>
+        <li><code>eduprobe.c</code>에 팩토리얼을 추가한다. <code>0x08</code>에 10을 쓰고, 상태 레지스터 <code>0x20</code>의 비트 0이 꺼질 때까지 읽은 다음 <code>0x08</code>을 읽는다. 3628800이 나와야 한다. 기다리는 동안 MMIO 읽기를 몇 번 했는지도 센다.</li>
+        <li><code>xfer.c</code>의 MMIO 읽기를 한 번에 8바이트로 바꾼다. 응답 페이로드도 8이 된다. 4KB가 약 413μs로 줄지만 DMA와는 여전히 약 189배 차이가 난다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="quiz">
+  <div class="wrap">
+    <h2>확인 문제</h2>
+    <div class="quiz">
+      <div class="q"><p>1. BAR에 1을 가득 쓰고 읽었더니 <code>0xFFFF000C</code>가 나왔다. 다음 칸의 상위 32비트는 모두 1이다. 창의 크기와 종류는?</p>
+        <details><summary>답 보기</summary><p>하위 4비트를 지우면 0xFFFF0000이고, 뒤집어 1을 더하면 0x10000, 즉 64KB다. 하위 4비트 0xC는 0x4(64비트 주소)와 0x8(prefetchable)을 합친 값이다. 64비트 BAR이므로 다음 칸까지 두 칸을 쓴다.</p></details></div>
+      <div class="q"><p>2. 완료를 기다리려고 드라이버가 장치의 상태 레지스터를 <code>readl</code>로 계속 읽는다. 무엇이 문제이고 어떻게 바꾸는가?</p>
+        <details><summary>답 보기</summary><p>읽을 때마다 링크를 왕복하므로 CPU가 대부분의 시간을 멈춘 채 보내고, 링크에도 요청이 쌓인다. 장치가 완료 상태를 DMA로 호스트 메모리에 쓰게 하고 CPU는 그 메모리를 확인하거나, 인터럽트를 받아 깨어나게 한다. NIC와 NVMe 장치가 완료 큐를 호스트 메모리에 두는 이유다.</p></details></div>
+      <div class="q"><p>3. 새 드라이버에서 레지스터는 모두 정상으로 읽힌다. 그런데 DMA를 시작해도 버퍼에 아무 데이터가 오지 않는다. 먼저 볼 두 가지는?</p>
+        <details><summary>답 보기</summary><p>첫째, Command 레지스터의 버스 마스터 비트가 켜졌는지 본다(<code>pci_set_master()</code> 호출). MMIO는 메모리 비트만 있어도 되므로 레지스터 접근은 정상으로 보인다. 둘째, 장치에 넘긴 주소가 DMA API가 돌려준 버스 주소인지, 장치가 다룰 수 있는 주소 폭 안에 있는지 본다. 가상 주소나 물리 주소를 그대로 넘기면 엉뚱한 곳을 가리키거나 IOMMU가 막는다.</p></details></div>
+    </div>
+  </div>
+</section>
+
+<section class="more">
+  <div class="wrap">
+    <h2>더 보기</h2>
+    <ul>
+      <li><a href="https://www.qemu.org/docs/master/specs/edu.html">QEMU 문서: EDU device</a> — 오늘 쓴 장치의 레지스터 표. Day 26~28의 드라이버도 이 문서를 보고 만든다.</li>
+      <li><a href="https://docs.kernel.org/core-api/dma-api-howto.html">Linux 커널 문서: Dynamic DMA mapping Guide</a> — 가상·물리·버스 주소의 관계를 그림으로 설명하는 앞부분만 먼저 읽는다.</li>
+      <li><a href="https://www.cl.cam.ac.uk/research/srg/netos/projects/pcie-bench/neugebauer2018understanding.pdf">Understanding PCIe performance for end host networking (SIGCOMM 2018)</a> — 3절이 오늘 쓴 패킷 비용 모델이다. 시험한 NIC에서 128바이트 왕복 약 1000ns 가운데 PCIe가 약 900ns를 차지했다고 보고한다.</li>
+    </ul>
+    <p class="license">실습 코드는 이 저장소의 일부로 자유롭게 고쳐 쓴다. 그림의 편도 지연 400ns는 계산을 위한 예시이며, 실제 값은 CPU·장치·토폴로지마다 다르다.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p class="nextup">다음: Day 4 CXL 개요 — 같은 물리 링크 위에 CXL.io·CXL.cache·CXL.mem을 얹으면 오늘의 왕복과 복사가 어떻게 달라지는가.</p>
+  <nav class="top" style="border:0;padding-left:0"><a data-nav="prev" hidden>← 이전</a><a class="home" href="../">목록</a><a data-nav="next" hidden>다음 →</a></nav>
+</footer>
+
+<script src="../assets/lesson.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const SIZES = Array.from({length: 10}, (_, i) => 4 ** (i + 1) / (i >= 0 ? 1 : 1)); // 4B, 16B, 64B, 256B, 1KB, 4KB ... 1MB
+const OW = 400, REQ = 24, CPL = 20, MPS = 256, BASE = 0xE0000000;
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+const S = {m: 'rd', step: 1, gen: 4, lane: 4, i: 5, bar: 20, pred: null, comp: null};
+let raf = 0, timer = 0;
+
+const num = v => v.toLocaleString('en-US');
+const hex = v => '0x' + (v >>> 0).toString(16).toUpperCase().padStart(8, '0');
+const size = b => b < 1024 ? b + 'B' : b < 1048576 ? b / 1024 + 'KB' : b / 1048576 + 'MB';
+function time(ns) {
+  const f = v => v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+  return ns < 1000 ? f(ns) + 'ns' : ns < 1e6 ? f(ns / 1e3) + 'μs' : ns < 1e9 ? f(ns / 1e6) + 'ms' : f(ns / 1e9) + 's';
+}
+
+// 실습의 xfer.c와 같은 비용 모델
+function calc(s, gen, lane) {
+  const bw = ({3: 8, 4: 16, 5: 32})[gen] * lane * 128 / 130 / 8; // 바이트/ns
+  const n = Math.ceil(s / 4), k = Math.ceil(s / MPS);
+  const one = 2 * OW + (REQ + CPL + 4) / bw;
+  const wire = (REQ + 4 + REQ + CPL + 16 + s + k * REQ + REQ + 4) / bw;
+  return {s, bw, n, k, one, wire, rd: n * one, wr: n * (REQ + 4) / bw + OW, dma: 4 * OW + wire};
+}
+const cur = () => calc(SIZES[S.i], S.gen, S.lane);
+const mask = () => (0xFFFFFFFF - (2 ** S.bar - 1)) >>> 0;
+
+// 단계 정의: a에서 b로 패킷이 간다. rt는 왕복이다.
+function steps() {
+  const c = cur(), m = mask(), bs = size(2 ** S.bar);
+  if (S.m === 'cfg') return [
+    {t: '누구인지 묻는다', a: 'cpu', b: 'cfg', rt: 1, lab: 'CfgRd/CplD', on: ['cpu', 'cfg'],
+      what: '오프셋 0x00을 읽어 벤더 ID와 장치 ID를 받는다. 그림의 장치는 실습에 쓰는 edu로, 0x11E81234가 돌아온다.',
+      sock: '접속 직후 상대의 제품 번호와 프로토콜 버전을 묻는 첫 메시지다.',
+      code: 'pci_device_id 표에 적은 ID와 커널이 비교해 맞는 드라이버의 probe를 부른다.'},
+    {t: 'BAR에 1을 가득 쓴다', a: 'cpu', b: 'cfg', rt: 1, lab: 'CfgWr/Cpl', on: ['cpu', 'cfg'],
+      what: `0xFFFFFFFF를 쓰지만 장치는 상위 ${32 - S.bar}비트만 받아들인다. 하위 ${S.bar}비트는 0으로 고정되어 있다. 설정 쓰기는 MMIO 쓰기와 달리 완료 응답이 온다.`,
+      sock: '허용 최대치를 알아보려고 일부러 가장 큰 값을 제안하는 협상이다.',
+      code: '커널의 PCI 코어가 장치를 열거하면서 한다. 드라이버가 직접 하지 않는다.'},
+    {t: '남은 값을 읽는다', a: 'cpu', b: 'cfg', rt: 1, lab: 'CfgRd/CplD', on: ['cpu', 'cfg'],
+      what: `${hex(m)}이 돌아온다. 1로 남은 비트가 장치가 비교할 주소 비트다.`,
+      sock: '상대가 받아들일 수 있는 값으로 깎아서 돌려준 응답이다.',
+      code: '실습의 cfg_rd(0x10)이 이 단계다.'},
+    {t: '크기를 계산한다', on: ['cpu'],
+      what: `종류 표시인 하위 4비트를 지우고, 뒤집고, 1을 더한다. 결과는 ${hex(2 ** S.bar)}, 즉 ${bs}다.`,
+      sock: '응답을 해석하는 로컬 계산이라 링크에는 아무것도 흐르지 않는다.',
+      code: 'size = ~(back & ~0xF) + 1. 드라이버는 결과를 pci_resource_len()으로 받는다.'},
+    {t: '창의 위치를 정해 준다', a: 'cpu', b: 'cfg', rt: 1, lab: 'CfgWr/Cpl', on: ['cpu', 'cfg'],
+      what: `빈 물리 주소 가운데 ${bs}에 정렬된 ${hex(BASE)}을 골라 BAR에 쓴다. 고정된 하위 비트는 원래 0이라 주소가 그대로 저장된다.`,
+      sock: '서버가 고르는 것이 아니라 호스트가 주소를 배정해 주는 bind다.',
+      code: '드라이버는 pci_resource_start()로 배정된 주소를 받는다.'},
+    {t: '창을 연다', a: 'cpu', b: 'cfg', rt: 1, lab: 'CfgWr/Cpl', on: ['cpu', 'cfg', 'bar'],
+      what: 'Command 레지스터의 비트 1(Memory Space)을 켠다. 이제 이 주소 범위의 load와 store가 장치로 간다.',
+      sock: 'listen()을 불러 연결을 받기 시작한 상태다.',
+      code: 'pci_enable_device()가 맡는다. DMA를 쓰려면 pci_set_master()도 부른다.'}
+  ];
+  if (S.m === 'rd') return [
+    {t: 'CPU가 창 안의 주소를 읽는다', a: 'cpu', b: 'rc', lab: 'load', on: ['cpu', 'rc'],
+      what: '주소가 BAR 창 안에 있어서 DRAM이 아니라 루트 포트로 간다. 캐시하지 않는 매핑이므로 캐시도 거치지 않는다.',
+      sock: '요청 메시지를 만들어 소켓에 쓰는 순간이다.',
+      code: 'u32 v = readl(bar + 0x04);'},
+    {t: 'MRd 패킷이 간다', a: 'cpu', b: 'bar', lab: 'MRd 24B', on: ['rc', 'bar'],
+      what: '주소와 길이만 담은 읽기 요청이다. 장치는 상위 비트로 자기 창인지 확인하고 하위 비트를 오프셋으로 쓴다. 이 동안 CPU의 load는 끝나지 않는다.',
+      sock: '요청을 보내고 recv()에서 멈춘 상태다. 태그가 요청 번호 역할을 한다.',
+      code: '여전히 같은 readl 안이다. 코드에는 기다리는 곳이 보이지 않는다.'},
+    {t: 'CplD 패킷이 돌아온다', a: 'bar', b: 'cpu', lab: 'CplD 24B', on: ['bar', 'cpu'],
+      what: '4바이트 값에 부가 바이트 20이 붙은 응답이다. 값이 CPU 레지스터에 들어와야 다음 계산이 진행된다.',
+      sock: '요청 번호가 맞는 응답을 받아 recv()가 돌아온 순간이다.',
+      code: 'readl이 값을 돌려준다.'},
+    {t: `이 왕복을 ${num(c.n)}번 한다`, on: ['cpu'],
+      what: `${size(c.s)}를 4바이트씩 읽으면 왕복이 ${num(c.n)}번이다. 앞 요청이 끝나야 다음 요청이 나가므로 시간이 그대로 더해진다.`,
+      sock: '한 건씩 답을 기다리는 RPC를 반복문에 넣은 구조다.',
+      code: 'for (i = 0; i < n; i++) buf[i] = readl(bar + off + i * 4);'}
+  ];
+  if (S.m === 'wr') return [
+    {t: 'CPU가 창 안의 주소에 쓴다', a: 'cpu', b: 'rc', lab: 'store', on: ['cpu', 'rc'],
+      what: '루트 포트가 값을 받아 주면 CPU 쪽 일은 끝난다. 장치에 도착했는지는 모른다.',
+      sock: 'send()가 커널 버퍼에 복사하고 바로 돌아온 상태다.',
+      code: 'writel(v, bar + 0x04);'},
+    {t: 'MWr 패킷이 간다', a: 'cpu', b: 'bar', lab: 'MWr 28B', on: ['rc', 'bar'],
+      what: '주소와 값이 한 패킷에 들어 있다. 4바이트를 보내려고 부가 바이트 24를 함께 보낸다. 완료 응답은 없다.',
+      sock: '응답을 정의하지 않은 단방향 메시지다. 재전송은 링크가 맡는다.',
+      code: 'CPU는 이미 writel 다음 줄을 실행하고 있다.'},
+    {t: '기다리지 않고 이어서 보낸다', a: 'cpu', b: 'bar', lab: `MWr ×${num(c.n)}`, on: ['cpu', 'bar'],
+      what: `${size(c.s)}라면 패킷 ${num(c.n)}개다. 왕복은 쌓이지 않지만 링크의 7분의 6을 헤더가 차지한다. 이 값은 링크가 꽉 찬다고 본 하한이고, 실제 CPU는 더 느리게 내보낼 수 있다.`,
+      sock: '4바이트마다 헤더를 붙여 보내는 작은 패킷 문제다.',
+      code: 'write-combining 매핑을 쓰면 연속된 쓰기를 한 패킷으로 묶을 수 있다.'},
+    {t: '도착을 확인하려면 읽는다', a: 'cpu', b: 'bar', rt: 1, lab: 'MRd/CplD', on: ['cpu', 'bar'],
+      what: '읽기는 앞서 보낸 쓰기를 추월하지 못한다. 응답이 왔다면 앞의 쓰기도 장치에 도착한 것이다.',
+      sock: '마지막에 확인 요청을 하나 보내 답을 받는 방식이다.',
+      code: 'writel(RESET, reg); readl(reg);  // 밀린 쓰기를 밀어낸다'}
+  ];
+  return [
+    {t: '할 일을 메모리에 적는다', a: 'cpu', b: 'mem', lab: '쓰기', on: ['cpu', 'mem'],
+      what: '버퍼의 버스 주소와 길이를 디스크립터에 적는다. 호스트 메모리에 쓰는 일이라 링크를 건너지 않는다.',
+      sock: '공유 큐에 작업 하나를 넣는 단계다.',
+      code: 'dma_alloc_coherent()로 받은 링에 주소와 길이를 채운다.'},
+    {t: '도어벨을 누른다', a: 'cpu', b: 'bar', lab: 'MWr 28B', on: ['cpu', 'bar'],
+      what: 'BAR의 도어벨 레지스터에 쓰기 한 번을 보낸다. CPU는 여기서 손을 떼고 다른 일을 한다.',
+      sock: '큐에 일이 있다고 상대를 깨우는 1바이트 알림과 같다.',
+      code: 'writel(tail, bar + DOORBELL);'},
+    {t: '장치가 디스크립터를 요청한다', a: 'dma', b: 'mem', lab: 'MRd 24B', on: ['dma', 'mem'],
+      what: '이제 장치가 요청을 보내는 쪽이다. 버스 마스터 비트가 꺼져 있으면 이 요청부터 막힌다.',
+      sock: '서버였던 쪽이 클라이언트가 되어 작업 내용을 가져간다.',
+      code: '드라이버 코드는 없다. probe에서 부른 pci_set_master()가 이 동작을 허용했다.'},
+    {t: '디스크립터가 간다', a: 'mem', b: 'dma', lab: 'CplD 36B', on: ['mem', 'dma'],
+      what: '16바이트 디스크립터가 응답으로 간다. 장치는 이제 데이터를 놓을 주소와 길이를 안다.',
+      sock: '작업 요청에 대한 응답이다. 답하는 쪽은 CPU가 아니라 루트 포트와 메모리다.',
+      code: '여기도 CPU가 실행할 코드가 없다.'},
+    {t: `데이터를 패킷 ${num(c.k)}개로 쓴다`, a: 'dma', b: 'mem', lab: `MWr ×${num(c.k)}`, on: ['dma', 'mem'],
+      what: `${size(c.s)}를 최대 256바이트씩 나눠 호스트 메모리에 직접 쓴다. 쓰기라서 응답을 기다리지 않고 이어서 보낸다.`,
+      sock: '큰 메시지를 MTU 크기로 나눠 연속으로 보내는 것과 같다.',
+      code: '이 동안 CPU는 다른 스레드를 실행한다.'},
+    {t: '인터럽트로 끝을 알린다', a: 'dma', b: 'cpu', lab: 'MWr (MSI)', on: ['dma', 'cpu'],
+      what: 'MSI는 인터럽트용으로 정해진 주소에 쓰는 패킷이다. 데이터 쓰기 뒤에 보내므로 앞선 데이터를 추월하지 않는다.',
+      sock: 'epoll_wait가 깨어나는 순간이다.',
+      code: 'request_irq()로 등록한 처리 함수가 불린다. Day 27에서 다룬다.'},
+    {t: 'CPU가 가까운 메모리를 읽는다', a: 'mem', b: 'cpu', lab: '읽기', on: ['mem', 'cpu'],
+      what: '데이터는 이미 호스트 메모리에 있다. CPU는 링크를 건너지 않고 보통의 캐시 가능한 메모리로 읽는다.',
+      sock: '수신 버퍼에 데이터가 다 차 있어 바로 읽는 상태다.',
+      code: 'coherent 버퍼는 그냥 읽고, streaming 매핑은 dma_unmap_single() 뒤에 읽는다.'}
+  ];
+}
+
+const COMP = {
+  cpu: {n: 'CPU', s: '드라이버 코드', what: 'load와 store를 실행한다. 주소가 DRAM을 가리키는지 장치 창을 가리키는지 명령어만 봐서는 구분되지 않는다.', sock: '연결을 관리하고 요청을 만드는 클라이언트 프로세스다.', code: 'readl, writel, 인터럽트 처리 함수가 여기서 돈다.'},
+  mem: {n: '호스트 메모리', s: '버퍼 · 디스크립터', what: 'CPU와 장치가 함께 보는 만남의 장소다. NUMA 시스템이라면 장치가 꽂힌 소켓과 버퍼가 놓인 노드가 다를 때 DMA도 소켓 사이를 건넌다.', sock: '송수신 버퍼와 작업 큐다.', code: 'dma_alloc_coherent(), dma_map_single()로 장치에 보여 줄 메모리를 준비한다.'},
+  rc: {n: '루트 포트', s: '주소 ↔ 패킷', what: 'CPU의 메모리 접근을 TLP로 바꾸고, 장치가 보낸 TLP를 메모리 접근으로 바꾼다. 주소를 보고 어느 링크로 보낼지 정한다.', sock: '목적지 주소로 나갈 인터페이스를 고르는 라우터다.', code: 'lspci -t로 보면 트리의 맨 위쪽에 있다.'},
+  cfg: {n: '설정 공간', s: 'ID · Command · BAR', what: '모든 PCI 장치가 같은 형식으로 가진 등록 정보다. PCIe 장치는 4096바이트까지 쓴다.', sock: '표준으로 정해진 기능 협상 메시지다.', code: 'pci_read_config_dword(), 사용자 공간에서는 lspci -xxx로 읽는다.'},
+  bar: {n: 'BAR0 창', s: '', what: '장치가 호스트 주소 공간에 열어 둔 구간이다. 창 안의 주소는 메모리가 아니라 장치 레지스터나 장치 메모리로 이어진다.', sock: '상대가 열어 둔 포트다. 오프셋은 메시지 종류에 해당한다.', code: 'pci_iomap()으로 매핑해 포인터를 얻고 readl, writel로 접근한다.'},
+  dma: {n: 'DMA 엔진', s: '호스트 메모리에 직접 접근', what: '주소와 길이를 받아 메모리 읽기·쓰기 패킷을 스스로 만드는 장치 안의 회로다.', sock: '작업 큐를 보고 데이터를 밀어 넣는 상대편 송신 스레드다.', code: 'dma_set_mask_and_coherent()로 이 회로가 다룰 수 있는 주소 폭을 커널에 알린다.'}
+};
+const BOX = {cpu: [20, 40, 170, 60], mem: [20, 150, 170, 90], rc: [232, 40, 96, 200], cfg: [448, 40, 212, 54], bar: [448, 106, 212, 58], dma: [448, 178, 212, 62]};
+const PORT = {cpu: [190, 70], mem: [190, 195], cfg: [448, 67], bar: [448, 135], dma: [448, 209]};
+const isHost = k => k === 'cpu' || k === 'mem';
+
+function el(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function route(a, b) {
+  if (b === 'rc') return [PORT.cpu, [232, 70]];
+  if (isHost(a) && isHost(b)) return a === 'cpu' ? [[105, 100], [105, 150]] : [[105, 150], [105, 100]];
+  const h = isHost(a) ? a : b, d = isHost(a) ? b : a;
+  const p = [PORT[h], [232, PORT[h][1]], [328, PORT[d][1]], PORT[d]];
+  return isHost(a) ? p : p.reverse();
+}
+
+function along(pts, u) {
+  const len = [];
+  let sum = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    len.push(l);
+    sum += l;
+  }
+  let d = u * sum;
+  for (let i = 0; i < len.length; i++) {
+    if (d <= len[i] || i === len.length - 1) {
+      const f = Math.min(1, d / len[i]);
+      return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f];
+    }
+    d -= len[i];
+  }
+  return pts[pts.length - 1];
+}
+
+function barSub() {
+  if (S.m !== 'cfg' || S.step >= 5) return hex(BASE) + '부터 ' + size(2 ** S.bar);
+  return S.step === 4 ? hex(BASE) + ' · 닫힘' : '주소가 아직 없음';
+}
+
+function drawBits(g) {
+  const reg = S.step === 0 ? 0 : S.step < 4 ? mask() : BASE;
+  g.append(el('text', {class: 'cap', x: 20, y: 280},
+    S.step === 1 ? `BAR0에 쓴 값 0xFFFFFFFF, 장치에 남은 값 ${hex(reg)}` : `BAR0에 들어 있는 값 ${hex(reg)}`));
+  for (let b = 31; b >= 0; b--) {
+    const x = 20 + (31 - b) * 20, fix = b < S.bar;
+    const c = el('g', {class: 'bit' + (fix ? ' fix' : '')});
+    c.append(el('rect', {x, y: 292, width: 20, height: 28}));
+    c.append(el('text', {x: x + 10, y: 311, 'text-anchor': 'middle'}, Math.floor(reg / 2 ** b) % 2));
+    g.append(c);
+  }
+  const cut = 20 + (32 - S.bar) * 20;
+  g.append(el('line', {class: 'br', x1: 22, y1: 330, x2: cut - 3, y2: 330}));
+  g.append(el('line', {class: 'br fx', x1: cut + 3, y1: 330, x2: 658, y2: 330}));
+  g.append(el('text', {class: 'small', x: 22, y: 348}, `비트 31~${S.bar}: 주소`));
+  g.append(el('text', {class: 'small', x: 658, y: 348, 'text-anchor': 'end'}, `비트 ${S.bar - 1}~0: 0으로 고정`));
+  const lines = S.step < 2 ? ['장치가 해석하는 비트만 1로 바뀐다. 나머지는 무엇을 써도 0이다.']
+    : S.step < 4 ? [`~(${hex(mask())} & 0xFFFFFFF0) + 1`, `= ${hex(2 ** S.bar)} = 2의 ${S.bar}제곱 = ${size(2 ** S.bar)}`]
+    : [`창의 범위 ${hex(BASE)} ~ ${hex(BASE + 2 ** S.bar - 1)}`, S.step === 5 ? 'Command 비트 1이 켜져 load와 store를 받는다.' : 'Command 비트 1을 켜기 전에는 응답하지 않는다.'];
+  lines.forEach((t, i) => g.append(el('text', {class: 'form', x: 20, y: 386 + i * 26}, t)));
+}
+
+function drawTimes(g) {
+  const c = cur();
+  const X = ns => 20 + 80 * (Math.log10(ns) - 2); // 100ns에서 시작, 열 배마다 80
+  g.append(el('text', {class: 'cap', x: 20, y: 276}, `${size(c.s)}를 옮기는 시간 · PCIe ${S.gen}.0 x${S.lane} · 모델 계산`));
+  [2, 3, 4, 5, 6, 7, 8, 9].forEach(p => {
+    g.append(el('line', {class: 'tick', x1: X(10 ** p), y1: 288, x2: X(10 ** p), y2: 430}));
+    g.append(el('text', {class: 'small', x: X(10 ** p), y: 448, 'text-anchor': p === 2 ? 'start' : 'middle'},
+      ['100ns', '1μs', '10μs', '100μs', '1ms', '10ms', '100ms', '1s'][p - 2]));
+  });
+  const v = el('g', {class: S.pred ? '' : 'veil'});
+  [['rd', 'MMIO 읽기', `CPU가 ${num(c.n)}번 멈춘다`], ['wr', 'MMIO 쓰기', `CPU가 패킷 ${num(c.n)}개를 낸다`], ['dma', 'DMA', `CPU는 도어벨 1번, 장치가 데이터 패킷 ${num(c.k)}개를 낸다`]].forEach(([k, n, d], i) => {
+    const y = 302 + i * 46;
+    v.append(el('text', {class: 'small', x: 24, y}, `${n} · ${d}`));
+    v.append(el('rect', {class: 'tbar' + (S.m === k ? ' on' : ''), x: 20, y: y + 6, width: X(c[k]) - 20, height: 16, rx: 2}));
+    v.append(el('text', {class: 'val', x: X(c[k]) + 8, y: y + 19}, time(c[k])));
+  });
+  g.append(v);
+}
+
+function draw(st) {
+  cancelAnimationFrame(raf);
+  const svg = $('pic'), focus = document.activeElement && document.activeElement.getAttribute('data-c');
+  svg.replaceChildren();
+  const defs = el('defs', {}), mk = el('marker', {id: 'ah', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 5, markerHeight: 5, orient: 'auto-start-reverse'});
+  mk.append(el('path', {class: 'head', d: 'M0 0L10 5L0 10z'}));
+  defs.append(mk);
+  svg.append(defs);
+  svg.append(el('rect', {class: 'zone', x: 8, y: 26, width: 332, height: 226, rx: 8}));
+  svg.append(el('rect', {class: 'zone', x: 436, y: 26, width: 236, height: 226, rx: 8}));
+  svg.append(el('text', {class: 'zonel', x: 10, y: 18}, '호스트'));
+  svg.append(el('text', {class: 'zonel', x: 388, y: 18, 'text-anchor': 'middle'}, '링크'));
+  svg.append(el('text', {class: 'zonel', x: 438, y: 18}, '장치'));
+  [[190, 70, 232, 70], [190, 195, 232, 195], [328, 67, 448, 67], [328, 135, 448, 135], [328, 209, 448, 209], [105, 100, 105, 150]].forEach(p =>
+    svg.append(el('line', {class: 'wire', x1: p[0], y1: p[1], x2: p[2], y2: p[3]})));
+
+  for (const k in BOX) {
+    const [x, y, w, h] = BOX[k], mid = k === 'rc';
+    const g = el('g', {class: 'box' + (st.on.includes(k) ? ' on' : '') + (S.comp === k ? ' sel' : ''), tabindex: 0, role: 'button', 'aria-label': COMP[k].n + ' 설명 보기', 'data-c': k});
+    g.append(el('rect', {x, y, width: w, height: h, rx: 6}));
+    const tx = mid ? x + w / 2 : x + 14, an = mid ? 'middle' : 'start', ty = mid ? 158 : y + h / 2 - 3;
+    g.append(el('text', {class: 't', x: tx, y: ty, 'text-anchor': an}, COMP[k].n));
+    g.append(el('text', {class: 's', x: tx, y: ty + 18, 'text-anchor': an}, k === 'bar' ? barSub() : COMP[k].s));
+    const pick = () => { stop(); S.comp = S.comp === k ? null : k; render(); };
+    g.addEventListener('click', pick);
+    g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    svg.append(g);
+  }
+
+  if (st.a) {
+    const pts = route(st.a, st.b), full = pts.length === 4;
+    (full ? [[0, 1], [2, 3]] : [[0, 1]]).forEach(([i, j]) => {
+      const at = {class: 'path', x1: pts[i][0], y1: pts[i][1], x2: pts[j][0], y2: pts[j][1], 'marker-end': 'url(#ah)'};
+      if (st.rt) at['marker-start'] = 'url(#ah)';
+      svg.append(el('line', at));
+    });
+    const dev = isHost(st.a) ? st.b : st.a;
+    const lp = full ? [388, PORT[dev][1] - 12, 'middle'] : st.b === 'rc' ? [211, 58, 'middle'] : [118, 130, 'start'];
+    svg.append(el('text', {class: 'tlp', x: lp[0], y: lp[1], 'text-anchor': lp[2]}, st.lab));
+    const pkt = el('circle', {class: 'pkt', r: 7});
+    const put = u => {
+      const p = along(pts, st.rt ? (u < .5 ? u * 2 : 2 - u * 2) : u);
+      pkt.setAttribute('cx', p[0]);
+      pkt.setAttribute('cy', p[1]);
+    };
+    svg.append(pkt);
+    if (calm.matches) put(1);
+    else {
+      const dur = st.rt ? 1500 : full ? 1000 : 500;
+      let t0 = null;
+      const tick = t => {
+        if (t0 === null) t0 = t;
+        const u = Math.min(1, (t - t0) / dur);
+        put(u);
+        if (u < 1) raf = requestAnimationFrame(tick);
+      };
+      put(0);
+      raf = requestAnimationFrame(tick);
+    }
+  }
+
+  const low = el('g', {});
+  if (S.m === 'cfg') drawBits(low); else drawTimes(low);
+  svg.append(low);
+  if (focus) {
+    const f = svg.querySelector(`[data-c="${focus}"]`);
+    if (f) f.focus();
+  }
+}
+
+function costText() {
+  if (S.m === 'cfg') return '설정 접근도 링크 왕복이지만 장치를 찾고 준비할 때 몇 번만 한다. 전송 성능에는 영향을 주지 않는다.';
+  if (!S.pred) return '예측을 고르면 계산이 보인다.';
+  const c = cur();
+  if (S.m === 'rd') return `${num(c.n)}번 × ${time(c.one)}(왕복 800ns + 패킷 전송) = ${time(c.rd)}`;
+  if (S.m === 'wr') return `패킷 ${num(c.n)}개 전송 ${time(c.wr - OW)} + 편도 400ns = ${time(c.wr)}`;
+  return `편도 4번 1.60μs + 패킷 전송 ${time(c.wire)} = ${time(c.dma)}`;
+}
+
+function nowText(st) {
+  if (S.m === 'cfg') return st.t + '.';
+  if (!S.pred) return st.t + '. 위에서 예측을 고르면 아래 막대가 보인다.';
+  const c = cur(), r = c.rd / c.dma;
+  const cmp = r >= 1 ? `MMIO 읽기의 ${r >= 10 ? num(Math.round(r)) : r.toFixed(1)}분의 1` : `MMIO 읽기보다 ${(1 / r).toFixed(1)}배 느리다`;
+  return `${st.t}. ${size(c.s)} 전체는 MMIO 읽기 ${time(c.rd)}, DMA ${time(c.dma)}로 DMA가 ${cmp}${r >= 1 ? ' 시간에 끝난다' : ''}.`;
+}
+
+function render() {
+  const all = steps();
+  S.step = Math.max(0, Math.min(all.length - 1, S.step));
+  const st = all[S.step], cfg = S.m === 'cfg';
+  document.querySelectorAll('#mode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === S.m));
+  document.querySelectorAll('#barsz button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.b === S.bar));
+  document.querySelectorAll('#link button').forEach(b => b.setAttribute('aria-pressed', b.dataset.g ? +b.dataset.g === S.gen : +b.dataset.l === S.lane));
+  $('barsz').hidden = !cfg;
+  $('link').hidden = cfg;
+  $('szl').hidden = cfg;
+  $('sz').value = S.i;
+  $('szo').textContent = size(SIZES[S.i]);
+  $('prev').disabled = S.step === 0;
+  $('next').disabled = S.step === all.length - 1;
+  $('play').textContent = timer ? '멈춤' : '재생';
+  const tag = document.createElement('span');
+  tag.textContent = `${S.step + 1}/${all.length}`;
+  $('now').replaceChildren(tag, nowText(st));
+  $('cap').textContent = cfg
+    ? '흰 칸은 호스트가 바꿀 수 있는 주소 비트, 점선 칸은 0으로 고정된 비트다. 상자를 누르면 설명이 바뀐다.'
+    : '막대는 로그 눈금이라 한 칸이 10배다. 편도 400ns는 예시이고 소프트웨어 비용은 뺐다. 상자를 누르면 설명이 바뀐다.';
+  const d = S.comp ? COMP[S.comp] : st;
+  const label = {cfg: 'BAR 크기 재기', rd: 'MMIO 읽기', wr: 'MMIO 쓰기', dma: 'DMA'}[S.m];
+  $('dName').textContent = S.comp ? d.n : st.t;
+  $('dMod').textContent = S.comp ? '구성 요소 · 다시 누르면 단계 설명으로 돌아간다' : `${label} · ${S.step + 1}/${all.length}단계`;
+  $('dWhat').textContent = d.what;
+  $('dSock').textContent = d.sock;
+  $('dCode').textContent = d.code;
+  $('dCost').textContent = costText();
+  draw(st);
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = 0;
+}
+function go(n) {
+  S.comp = null;
+  S.step = n;
+  render();
+}
+
+$('mode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); S.m = b.dataset.m; go(0); } });
+$('barsz').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { S.bar = +b.dataset.b; render(); } });
+$('link').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.g) S.gen = +b.dataset.g; else S.lane = +b.dataset.l;
+  render();
+});
+$('sz').addEventListener('input', e => { S.i = +e.target.value; render(); });
+$('prev').addEventListener('click', () => { stop(); go(S.step - 1); });
+$('next').addEventListener('click', () => { stop(); go(S.step + 1); });
+$('play').addEventListener('click', () => {
+  if (timer) { stop(); render(); return; }
+  timer = setInterval(() => {
+    const last = steps().length - 1;
+    if (S.step >= last - 1) stop();
+    go(S.step + 1);
+  }, 2600);
+  go(0);
+});
+$('pred').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]');
+  if (!b) return;
+  stop();
+  S.pred = +b.dataset.p;
+  document.querySelectorAll('#pred button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  const c = calc(4096, 4, 4), r = Math.round(c.rd / c.dma);
+  $('verdict').textContent = (S.pred === 400 ? '맞다. ' : `약 ${S.pred}배로 보기 쉽지만 차이는 더 크다. `) +
+    `4바이트씩 읽으면 왕복이 ${num(c.n)}번이라 ${time(c.rd)}, DMA는 준비 왕복을 넣어도 ${time(c.dma)}로 약 ${r}배 차이다. 대역폭이 아니라 왕복 횟수가 갈랐다.`;
+  S.m = 'rd';
+  S.gen = 4;
+  S.lane = 4;
+  S.i = 5;
+  go(3);
+});
+render();
+}
+</script>
+</body>
+</html>
