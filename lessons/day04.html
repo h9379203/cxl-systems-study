@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Day 4. CXL 개요: CXL.io·CXL.cache·CXL.mem · CXL 시스템 SW 56일</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Noto+Sans+KR:wght@400;700;900&family=Sofia+Sans+Condensed:wght@800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/lesson.css">
+<style>
+/* 이 교안 전용: 세 프로토콜 통로 그림 */
+label.slider[hidden]{display:none}
+.pred{border:2px solid var(--ac);border-radius:8px;padding:6px 16px 12px;margin:0 0 16px}
+.pred p{margin:8px 0}
+.pred .ctl{margin:6px 0 0}
+.verdict{font-weight:600;min-height:1.6em}
+.glab{font-size:13px;font-weight:600;color:var(--mut);margin:8px 0 4px}
+.scroll{overflow-x:auto}
+@media(max-width:600px){#pic{min-width:580px}}
+.zonel{font-size:13px;font-weight:600;fill:var(--mut)}
+.box,.lane{cursor:pointer}
+.box rect{fill:var(--u);stroke:var(--line);stroke-width:1.5}
+.box.on rect{stroke:var(--ac);stroke-width:3}
+.box.sel rect{stroke:var(--ac2);stroke-width:3}
+.box.none rect{fill:none;stroke-dasharray:5 5}
+.box.none text{opacity:.6}
+.box .t{font-size:15px;font-weight:600;fill:var(--ink)}
+.box .s{font-size:12px;fill:var(--mut)}
+.lane .hit{fill:transparent}
+.lane .ln{stroke:var(--line);stroke-width:5;stroke-linecap:round}
+.lane .nm{font-size:13px;font-weight:600;fill:var(--ink)}
+.lane.on .ln{stroke:var(--ac)}
+.lane.on .nm{fill:var(--ac)}
+.lane.sel .ln{stroke:var(--ac2)}
+.lane.none .ln{stroke-width:2;stroke-dasharray:4 6}
+.lane.none .nm{fill:var(--mut);font-weight:400}
+.msg{font-size:13px;font-weight:600;fill:var(--ac)}
+.pkt{fill:var(--ac);stroke:var(--bg);stroke-width:2}
+.cap{font-size:14px;font-weight:600;fill:var(--ink)}
+.small{font-size:12px;fill:var(--mut)}
+.mbar{fill:var(--mut);opacity:.55}
+.mbar.on{fill:var(--ac);opacity:1}
+.val{font-size:14px;font-weight:600;fill:var(--ink)}
+.bit rect{fill:var(--u);stroke:var(--line);stroke-width:1.5}
+.bit.one rect{fill:var(--ac);stroke:var(--ac)}
+.bit .b{font-size:20px;font-weight:600;fill:var(--ink)}
+.bit.one .b{fill:#fff}
+.veil{filter:blur(7px);opacity:.3}
+</style>
+</head>
+<body>
+<nav class="top"><a class="home" href="../">CXL 시스템 SW 56일</a><span>Day 4 / 56 · 1주차</span><span class="sp"></span><a data-nav="prev" hidden>← 이전</a><a data-nav="next" hidden>다음 →</a></nav>
+
+<header class="wrap">
+  <p class="kicker">Day 4 · CXL 개요: CXL.io·CXL.cache·CXL.mem</p>
+  <h1>CXL이 더한 것은 속도보다, 링크 너머 메모리를 캐시해도 된다는 약속이다</h1>
+  <p class="lead">먼저 <b>예측</b>을 고르면 링크를 지나는 메시지 수가 드러난다. 그다음 <b>장치 종류</b>와 <b>하는 일</b>을 바꾸고 단계를 넘기면, 세 프로토콜 중 어느 통로가 쓰이고 캐시 상태가 어떻게 바뀌는지 보인다.</p>
+  <ul class="meta">
+    <li><span class="lab">오늘 목표</span><ul>
+      <li>CXL.io, CXL.cache, CXL.mem이 각각 누구의 요청을 나르는지 설명한다</li>
+      <li>지원하는 프로토콜의 조합으로 Type 1, 2, 3 장치를 구분한다</li>
+      <li>CXL 1.1, 2.0, 3.x에서 연결 범위가 어떻게 넓어졌는지 정리한다</li></ul></li>
+    <li><span class="lab">예상 시간</span>80분</li>
+    <li><span class="lab">준비물</span>Xcode Command Line Tools(clang), 이미 설치한 QEMU(qemu-system-x86_64). 내려받을 파일 없음. Linux VM도 필요 없다</li>
+  </ul>
+</header>
+
+<main>
+<div class="wrap stage">
+  <div>
+    <div class="pred" id="pred">
+      <p><b>예측 먼저.</b> CPU가 장치 메모리의 같은 64바이트 줄을 1,000번 읽는다. 캐시하지 않는 PCIe BAR로 열면 요청과 응답이 모두 2,000개 오간다. 같은 메모리를 Type 3 장치가 CXL.mem으로 열어 주면 몇 개가 오갈까? 그동안 줄이 캐시에서 밀려나지 않는다고 본다.</p>
+      <div class="ctl" role="group" aria-label="예측">
+        <button data-p="2000">똑같이 2,000개</button>
+        <button data-p="1000">절반인 1,000개</button>
+        <button data-p="2">2개</button>
+      </div>
+      <p class="verdict" id="verdict" aria-live="polite"></p>
+    </div>
+    <p class="glab">장치 종류</p>
+    <div class="ctl" id="type" role="group" aria-label="장치 종류">
+      <button data-t="pcie" aria-pressed="false">PCIe 장치</button>
+      <button data-t="t1" aria-pressed="false">Type 1</button>
+      <button data-t="t2" aria-pressed="false">Type 2</button>
+      <button data-t="t3" aria-pressed="true">Type 3</button>
+    </div>
+    <p class="glab">하는 일</p>
+    <div class="ctl" id="op" role="group" aria-label="하는 일">
+      <button data-o="find" aria-pressed="true">장치 알아보기</button>
+      <button data-o="cpu" aria-pressed="false">CPU가 장치 쪽을 읽기</button>
+      <button data-o="dev" aria-pressed="false">장치가 호스트 메모리 읽기</button>
+      <button data-o="inv" aria-pressed="false">CPU가 고치고 장치가 다시 읽기</button>
+    </div>
+    <label class="slider" id="nl" hidden>같은 줄에 반복하는 횟수 <output id="no">10번</output>
+      <input type="range" id="n" min="0" max="4" step="1" value="2" aria-label="반복 횟수">
+    </label>
+    <div class="ctl" role="group" aria-label="단계 이동">
+      <button id="prev">이전 단계</button>
+      <button id="next">다음 단계</button>
+      <button id="play" class="go">재생</button>
+    </div>
+    <p class="now" id="now" aria-live="polite"></p>
+    <figure>
+      <div class="scroll"><svg id="pic" viewBox="0 0 700 400" role="group" aria-label="호스트와 장치 사이의 세 프로토콜 통로"></svg></div>
+      <figcaption id="cap"></figcaption>
+    </figure>
+  </div>
+  <aside class="det" aria-live="polite">
+    <h2 id="dName"></h2>
+    <p class="mod" id="dMod"></p>
+    <dl>
+      <dt>무슨 일을 하나</dt><dd id="dWhat"></dd>
+      <dt>소켓 통신에 빗대면</dt><dd id="dSock"></dd>
+      <dt>이 캐시 라인의 상태</dt><dd id="dState"></dd>
+      <dt>링크를 지난 메시지</dt><dd class="hook" id="dCost"></dd>
+    </dl>
+  </aside>
+</div>
+
+<section class="dark">
+  <div class="wrap">
+    <h2>프로토콜 셋이 링크 하나를 나눠 쓰고, 꼭 있어야 하는 것은 CXL.io뿐이다</h2>
+    <p class="sub">CXL은 PCIe의 물리 계층을 그대로 쓰고 슬롯도 같다. 링크는 PCIe처럼 훈련을 시작하고, 양쪽이 모두 CXL을 알면 협상을 거쳐 CXL로 바뀐다. 한쪽이 모르면 보통 PCIe 링크로 동작한다.</p>
+    <div class="steps">
+      <div class="st"><div class="who">필수 · Day 3의 PCIe 그대로</div><div class="what">CXL.io</div><p>장치 찾기, 설정, 레지스터 접근, 인터럽트, DMA를 맡는다. TLP를 쓰고, 캐시 일관성은 약속하지 않는다.</p></div>
+      <div class="st"><div class="who">선택 · 장치가 먼저 요청</div><div class="what">CXL.cache</div><p>장치가 호스트 메모리를 64바이트 줄 단위로 가져가 자기 캐시에 둔다. 호스트는 필요할 때 그 줄을 회수한다.</p></div>
+      <div class="st"><div class="who">선택 · CPU가 먼저 요청</div><div class="what">CXL.mem</div><p>CPU의 load와 store가 장치에 달린 메모리로 간다. CPU는 그 내용을 일반 메모리처럼 캐시한다.</p></div>
+    </div>
+    <p>셋은 flit이라는 고정 크기 묶음에 실려 번갈아 나간다. CXL 1.1과 2.0의 flit은 68바이트로, 어느 프로토콜인지 알리는 2바이트, 내용 64바이트, CRC 2바이트로 이루어진다. AMQP 연결 하나에 채널 번호를 붙여 여러 채널을 태우는 것과 같은 다중화다.</p>
+    <p>내용이 64바이트인 것은 캐시 라인 크기에 맞춘 결과다. CXL.cache와 CXL.mem은 가변 길이 TLP의 복잡한 순서 규칙을 거치지 않으므로 처리 경로가 짧다. 링크 속도가 같아도 지연이 줄어드는 이유가 여기에 있다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>장치 종류는 CXL.cache와 CXL.mem을 켠 조합의 이름이다</h2>
+    <p class="sub">Type 1, 2, 3은 성능 등급이 아니다. 장치가 호스트 메모리를 캐시해야 하는지, 자기 메모리를 호스트에 내줄지에 따라 갈린다.</p>
+    <table>
+      <thead><tr><th>종류</th><th>CXL.cache</th><th>CXL.mem</th><th>대표 장치</th><th>얻는 것</th></tr></thead>
+      <tbody>
+        <tr><td><b>Type 1</b></td><td>있음</td><td>없음</td><td>스마트 NIC</td><td>장치가 호스트 자료구조를 캐시에 두고 바로 다룬다</td></tr>
+        <tr><td><b>Type 2</b></td><td>있음</td><td>있음</td><td>GPU, FPGA 가속기</td><td>양쪽이 서로의 메모리를 캐시하며 함께 계산한다</td></tr>
+        <tr><td><b>Type 3</b></td><td>없음</td><td>있음</td><td>메모리 확장 장치</td><td>서버의 메모리 용량과 대역폭이 늘어난다</td></tr>
+      </tbody>
+    </table>
+    <p>CXL.mem으로 호스트에 내준 메모리를 <b>HDM</b>(Host-managed Device Memory)이라고 부른다. 같은 HDM이라도 Type 2는 장치 자신도 그 메모리를 캐시할 수 있어서, 호스트가 읽을 때 상태를 알리는 응답이 하나 더 온다. 그림에서 Type 2와 Type 3의 메시지 수가 3개와 2개로 다른 이유다.</p>
+    <h3>통로마다 채널과 메시지 이름이 있다</h3>
+    <table>
+      <thead><tr><th>프로토콜</th><th>방향 이름</th><th>채널</th><th>자주 볼 메시지</th></tr></thead>
+      <tbody>
+        <tr><td>CXL.io</td><td>PCIe와 같음</td><td>posted, non-posted, completion</td><td><code>MRd</code>, <code>MWr</code>, <code>CplD</code></td></tr>
+        <tr><td>CXL.cache</td><td>D2H(장치→호스트), H2D(호스트→장치)</td><td>양방향 모두 요청, 응답, 데이터</td><td><code>RdShared</code>, <code>RdOwn</code>, <code>GO</code>, <code>SnpInv</code></td></tr>
+        <tr><td>CXL.mem</td><td>M2S(호스트→장치), S2M(장치→호스트)</td><td>요청, 데이터 있는 요청 / 데이터 없는 응답, 데이터 응답</td><td><code>MemRd</code>, <code>MemWr</code>, <code>MemData</code>, <code>Cmp</code></td></tr>
+      </tbody>
+    </table>
+    <p class="note">이 과정에서 만들 소프트웨어는 대부분 Type 3를 다룬다. CXL.cache와 CXL.mem의 메시지는 하드웨어가 주고받으므로 드라이버 코드에는 나오지 않는다. 드라이버가 만지는 것은 CXL.io로 보이는 설정 공간과 레지스터다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>일관성은 호스트가 맡고, 장치는 묻고 답하기만 한다</h2>
+    <p class="sub">두 곳에 사본이 있으면 한쪽이 고쳤을 때 다른 쪽을 어떻게 할지 정해야 한다. 분산 캐시에서 늘 만나는 문제이고, CXL은 이것을 줄 단위로 하드웨어에 맡긴다.</p>
+    <div class="cmp">
+      <div><h3>PCIe: 순서를 코드가 지킨다</h3>
+        <p>장치는 DMA로 사본을 떠 간다. 원본이 바뀌어도 장치는 모른다. 드라이버가 도어벨로 알리고, 장치가 다시 읽어야 한다. 알림을 빼먹으면 옛 값으로 계산한다.</p></div>
+      <div><h3>CXL.cache: 호스트가 회수한다</h3>
+        <p>CPU가 그 줄을 쓰려고 하면 호스트가 <code>SnpInv</code>를 보내 장치의 사본을 먼저 지운다. 장치는 상태만 바꾸고 답한다. 다음에 읽을 때 새 값을 받는다.</p></div>
+    </div>
+    <p style="margin-top:22px">역할은 대칭이 아니다. 누가 어떤 줄을 갖고 있는지는 호스트가 추적하고, 장치는 M(수정됨), E(독점), S(공유), I(없음)의 네 상태만 관리한다. 모든 클라이언트가 서로 합의하는 구조가 아니라 중앙 서버가 임대권을 내주고 회수하는 구조에 가깝다.</p>
+    <p>공짜는 아니다. 양쪽이 같은 줄을 번갈아 고치면 줄이 계속 오가며 메시지가 PCIe보다 많아진다. 멀티스레드에서 카운터 하나를 두 코어가 번갈아 올릴 때 생기는 캐시 라인 핑퐁과 같다. 그림의 네 번째 동작과 실습 4번에서 숫자로 확인한다.</p>
+    <h3>캐시에 없을 때 load 한 번의 비용</h3>
+    <div class="bars">
+      <div class="bar"><div class="lab"><b>CPU에 직접 붙은 DRAM</b><span>100ns 미만</span></div><div class="tr"><div class="fl" style="width:40%"></div></div></div>
+      <div class="bar"><div class="lab"><b>직접 연결한 Type 3의 DRAM</b><span>약 170ns</span></div><div class="tr"><div class="fl" style="width:68%"></div></div></div>
+      <div class="bar"><div class="lab"><b>스위치 한 단을 지난 Type 3</b><span>약 250ns</span></div><div class="tr"><div class="fl" style="width:100%"></div></div></div>
+    </div>
+    <p class="note" style="margin-top:16px">더 보기의 CXL 소개 논문에 실린 추정치다. Day 1에서 잰 M4의 DRAM 지연 약 100ns와 비교하면 감이 온다. 캐시가 맞으면 링크를 건너지 않으므로, 실제 프로그램이 느끼는 차이는 캐시 적중률에 달려 있다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>1.1은 서버 한 대, 2.0은 스위치 한 단, 3.x는 패브릭까지 범위를 넓힌다</h2>
+    <p class="sub">세 프로토콜의 뼈대는 1.1부터 있었다. 이후 판에서 주로 달라진 것은 몇 대의 호스트와 몇 개의 장치를 어떻게 잇느냐다. 새 판은 이전 판과 호환된다.</p>
+    <table>
+      <thead><tr><th>판</th><th>공개</th><th>레인당 속도</th><th>연결 범위</th><th>주요 변화</th></tr></thead>
+      <tbody>
+        <tr><td><b>1.0 / 1.1</b></td><td>2019년 3월 / 9월</td><td>32GT/s</td><td>호스트 한 대에 직접 연결</td><td>세 프로토콜과 세 장치 종류, 68바이트 flit. 핫플러그는 없다</td></tr>
+        <tr><td><b>2.0</b></td><td>2020년 11월</td><td>32GT/s</td><td>스위치 한 단</td><td>핫플러그, 메모리 풀링, 스위치를 위한 HDM 디코더 표준화, 영속 메모리 지원</td></tr>
+        <tr><td><b>3.0</b></td><td>2022년 8월</td><td>64GT/s</td><td>여러 단의 스위치, 최대 4,096개 끝점</td><td>256바이트 flit, 호스트 사이 메모리 공유, 장치가 호스트 캐시를 무효화하는 back-invalidate</td></tr>
+        <tr><td><b>3.1 / 3.2</b></td><td>2023년 11월 / 2024년 12월</td><td>64GT/s</td><td>3.0과 같은 방향</td><td>3.1은 패브릭 스위치와 포트 기반 라우팅, 3.2는 보안과 적합성 시험을 보강</td></tr>
+      </tbody>
+    </table>
+    <p>2025년 11월에는 128GT/s와 여러 포트를 하나로 묶는 기능을 넣은 4.0이 나왔다. 이 과정은 스위치와 HDM 디코더가 갖춰진 2.0을 기준으로 삼고, 필요한 곳에서 3.x를 덧붙인다. QEMU 문서도 2.0 이후에 초점을 둔다고 밝힌다.</p>
+    <h3>풀링과 공유는 다르다</h3>
+    <div class="cmp">
+      <div><h3>풀링(2.0)</h3>
+        <p>큰 메모리 장치를 조각으로 나눠 호스트에 배정한다. 장치 하나를 최대 16개의 논리 장치로 나눌 수 있다. 한 조각은 한 시점에 한 호스트만 쓴다. 커넥션 풀에서 연결을 빌려 쓰는 것과 같다.</p></div>
+      <div><h3>공유(3.0)</h3>
+        <p>여러 호스트가 같은 주소를 동시에 본다. 한 호스트가 고치려면 다른 호스트의 사본을 지워야 하므로, 메모리 장치가 <code>BISnp</code>로 무효화를 요청하고 <code>BIRsp</code>로 답을 받는 통로가 생겼다.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="lab">
+  <div class="wrap">
+    <h2>실습: 장치에게 어떤 CXL 장치인지 직접 묻는다</h2>
+    <p class="sub">저장소 루트(<code>~/cxl-systems-study</code>)에서 진행한다. Day 3처럼 QEMU의 qtest로 게스트 OS 없이 장치를 다룬다. macOS 커널은 건드리지 않고, 커널 모듈도 쓰지 않는다. QEMU 문서는 Type 3 장치 구성을 보여 주며, 캐시 일관성 프로토콜 자체는 흉내 내지 않는다고 적고 있다. 그래서 장치 확인은 QEMU로, 캐시 동작은 작은 모형으로 나눠서 본다.</p>
+    <ol class="lab">
+      <li><h3>QEMU에 CXL 장치가 있는지 확인한다</h3>
+        <div class="code"><pre><code>mkdir -p labs/day04
+qemu-system-x86_64 --version
+qemu-system-x86_64 -device cxl-type3,help</code></pre></div>
+        <p>속성 목록에 <code>volatile-memdev</code>, <code>persistent-memdev</code>, <code>lsa</code>, <code>sn</code>이 보이면 된다. 오늘은 <code>volatile-memdev</code>에 256MB짜리 메모리를 붙인다. 옵션의 뜻은 Day 9에서 하나씩 정리한다.</p></li>
+      <li><h3>설정 공간의 DVSEC를 읽어 종류를 알아낸다</h3>
+        <p>PCIe 설정 공간은 4096바이트이고, 0x100부터는 확장 capability가 연결 리스트로 이어진다. CXL 장치는 그중 업체 정의 항목인 <b>DVSEC</b>에 업체 번호 <code>0x1E98</code>을 적어 자신을 알린다. DVSEC 번호 0의 오프셋 0x0A에 있는 capability 값에서 비트 0이 cache, 비트 1이 io, 비트 2가 mem이다.</p>
+        <p>Day 3의 I/O 포트 방식은 앞쪽 256바이트까지만 닿는다. 그 뒤를 읽으려고 q35의 PCIEXBAR 레지스터를 켜서 설정 공간을 메모리 주소로 연다. 이 방식을 ECAM이라고 부르며, 주소는 <code>기준 + 버스×1MB + 장치×32KB + 오프셋</code>이다.</p>
+        <div class="code"><span class="file">labs/day04/cxlprobe.c</span><pre><code>// QEMU의 CXL Type 3 장치를 게스트 OS 없이 찾아 CXL DVSEC를 읽는다.
+// 사용: ./cxlprobe                    세 장치의 확장 capability를 따라간다
+//       ./cxlprobe decode 값 [값...]  capability 값만 풀이한다
+#include &lt;signal.h&gt;
+#include &lt;stdarg.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;sys/socket.h&gt;
+#include &lt;sys/wait.h&gt;
+#include &lt;unistd.h&gt;
+
+#define ECAM      0xB0000000u   /* 설정 공간을 펼칠 주소. q35의 기본 위치 */
+#define EXT_DVSEC 0x0023u       /* 확장 capability 번호: 업체 정의 */
+#define VID_CXL   0x1E98u       /* CXL을 뜻하는 DVSEC 업체 번호 */
+
+static FILE *rx, *tx;
+static pid_t qemu;
+
+static void stop_qemu(void) {
+    if (qemu &gt; 0) { kill(qemu, SIGTERM); waitpid(qemu, NULL, 0); }
+}
+
+static void start_qemu(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); exit(1); }
+    qemu = fork();
+    if (qemu &lt; 0) { perror("fork"); exit(1); }
+    if (qemu == 0) {
+        dup2(sv[1], 0);
+        dup2(sv[1], 1);
+        close(sv[0]);
+        close(sv[1]);
+        execlp("qemu-system-x86_64", "qemu-system-x86_64",
+               "-M", "q35,cxl=on", "-accel", "qtest", "-m", "128",
+               "-display", "none", "-nodefaults",
+               "-object", "memory-backend-ram,id=vmem0,size=256M",
+               "-device", "pxb-cxl,bus_nr=12,bus=pcie.0,id=cxl.1",
+               "-device", "cxl-rp,port=0,bus=cxl.1,id=root_port13,chassis=0,slot=2",
+               "-device", "cxl-type3,bus=root_port13,volatile-memdev=vmem0,id=cxl-vmem0",
+               "-device", "edu,bus=pcie.0,addr=4",
+               "-M", "cxl-fmw.0.targets.0=cxl.1,cxl-fmw.0.size=4G",
+               "-qtest", "stdio", "-qtest-log", "none", (char *)NULL);
+        perror("qemu-system-x86_64");
+        _exit(127);
+    }
+    close(sv[1]);
+    signal(SIGPIPE, SIG_IGN);
+    atexit(stop_qemu);
+    rx = fdopen(sv[0], "r");
+    tx = fdopen(dup(sv[0]), "w");
+    if (!rx || !tx) { perror("fdopen"); exit(1); }
+}
+
+/* 요청 한 줄을 보내고 "OK [값]" 한 줄을 받는다. */
+static uint64_t qt(const char *fmt, ...) {
+    char line[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(tx, fmt, ap);
+    va_end(ap);
+    fputc('\n', tx);
+    fflush(tx);
+    if (!fgets(line, sizeof line, rx) || strncmp(line, "OK", 2) != 0) {
+        fprintf(stderr, "QEMU가 OK로 답하지 않았다\n");
+        exit(1);
+    }
+    return strtoull(line + 2, NULL, 0);
+}
+
+static uint32_t ecam(unsigned bus, unsigned dev, unsigned off) {
+    return ECAM + (bus &lt;&lt; 20) + (dev &lt;&lt; 15) + off;       /* 함수 번호는 모두 0 */
+}
+static uint32_t rd(uint32_t addr) { return (uint32_t)qt("readl 0x%x", addr); }
+
+/* 비트 0 = CXL.cache, 비트 1 = CXL.io, 비트 2 = CXL.mem */
+static void decode(const char *pad, unsigned cap) {
+    unsigned cache = cap &amp; 1u, io = cap &gt;&gt; 1 &amp; 1u, mem = cap &gt;&gt; 2 &amp; 1u;
+    const char *type = !io ? "잘못된 값(CXL.io는 필수)"
+                     : cache &amp;&amp; mem ? "Type 2"
+                     : cache ? "Type 1"
+                     : mem ? "Type 3" : "해당 없음(CXL.io만 있음)";
+    printf("%scapability 0x%04x: cache=%u io=%u mem=%u -&gt; %s\n", pad, cap, cache, io, mem, type);
+}
+
+static const char *dvsec_name(unsigned id) {
+    switch (id) {
+    case 0: return "CXL 장치";
+    case 3: return "포트 확장";
+    case 4: return "포트 GPF";
+    case 5: return "장치 GPF";
+    case 7: return "Flex Bus 포트";
+    case 8: return "레지스터 위치";
+    default: return "기타";
+    }
+}
+
+static void walk(const char *name, unsigned bus, unsigned dev) {
+    uint32_t base = ecam(bus, dev, 0), id = rd(base);
+    printf("\n[%02x:%02x.0] %s  ", bus, dev, name);
+    if (id == 0xffffffffu) { printf("응답 없음\n"); return; }
+    printf("%04x:%04x  클래스 %06x\n", id &amp; 0xffffu, id &gt;&gt; 16, rd(base + 0x08) &gt;&gt; 8);
+
+    unsigned off = 0x100;
+    for (int guard = 0; off &gt;= 0x100 &amp;&amp; guard &lt; 64; guard++) {
+        uint32_t h = rd(base + off);
+        if (h == 0 || h == 0xffffffffu) {
+            if (off == 0x100) printf("  확장 capability 없음\n");
+            return;
+        }
+        uint32_t h1 = 0, h2 = 0;
+        if ((h &amp; 0xffffu) == EXT_DVSEC) { h1 = rd(base + off + 4); h2 = rd(base + off + 8); }
+        if ((h1 &amp; 0xffffu) == VID_CXL) {
+            unsigned dv = h2 &amp; 0xffffu;
+            printf("  +0x%03x  CXL DVSEC %u, %u바이트: %s\n", off, dv, h1 &gt;&gt; 20, dvsec_name(dv));
+            if (dv == 0) {
+                uint64_t size = (uint64_t)rd(base + off + 0x18) &lt;&lt; 32;
+                size |= rd(base + off + 0x1c) &amp; 0xf0000000u;
+                decode("          ", h2 &gt;&gt; 16);           /* 오프셋 0x0A의 16비트 */
+                printf("          범위 1 크기: %lluMB\n", (unsigned long long)(size &gt;&gt; 20));
+            } else if (dv == 7) {
+                uint32_t st = rd(base + off + 0x0c) &gt;&gt; 16;  /* 오프셋 0x0E의 16비트 */
+                printf("          링크에서 켜진 프로토콜: cache=%u io=%u mem=%u\n",
+                       st &amp; 1u, st &gt;&gt; 1 &amp; 1u, st &gt;&gt; 2 &amp; 1u);
+            }
+        } else {
+            printf("  +0x%03x  확장 capability 0x%04x\n", off, h &amp; 0xffffu);
+        }
+        off = h &gt;&gt; 20 &amp; 0xffcu;                         /* 다음 항목. 0이면 끝 */
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc &gt; 2 &amp;&amp; strcmp(argv[1], "decode") == 0) {
+        for (int i = 2; i &lt; argc; i++) decode("", (unsigned)strtoul(argv[i], NULL, 0));
+        return 0;
+    }
+    start_qemu();
+    qt("outl 0xcf8 0x80000060");                /* 00:00.0의 PCIEXBAR 레지스터 */
+    qt("outl 0xcfc 0x%x", ECAM | 1u);           /* 비트 0을 켜면 ECAM이 열린다 */
+
+    printf("버스 번호를 주기 전 0d:00.0: 0x%08x\n", rd(ecam(13, 0, 0)));
+    /* 루트 포트에 알린다: 내 버스는 0x0c, 아래쪽 버스는 0x0d부터 0x0d까지 */
+    qt("writel 0x%x 0x%x", ecam(12, 0, 0x18), 0x000d0d0cu);
+
+    walk("edu", 0, 4);
+    walk("CXL 루트 포트", 12, 0);
+    walk("cxl-type3", 13, 0);
+    return 0;
+}</code></pre></div>
+        <div class="code"><pre><code>clang -O2 -std=c11 -Wall -Wextra -o labs/day04/cxlprobe labs/day04/cxlprobe.c
+./labs/day04/cxlprobe | tee labs/day04/cxlprobe.txt</code></pre></div>
+        <div class="out">예상 출력(QEMU 11.0 소스의 레지스터 값으로 계산한 것이다. 다른 판에서는 오프셋과 길이가 다를 수 있다):<pre><code>버스 번호를 주기 전 0d:00.0: 0xffffffff
+
+[00:04.0] edu  1234:11e8  클래스 00ff00
+  확장 capability 없음
+
+[0c:00.0] CXL 루트 포트  8086:7075  클래스 060400
+  +0x100  확장 capability 0x0001
+  +0x148  확장 capability 0x000d
+  +0x150  CXL DVSEC 3, 40바이트: 포트 확장
+  +0x178  CXL DVSEC 4, 16바이트: 포트 GPF
+  +0x188  CXL DVSEC 7, 32바이트: Flex Bus 포트
+          링크에서 켜진 프로토콜: cache=0 io=1 mem=1
+  +0x1a8  CXL DVSEC 8, 36바이트: 레지스터 위치
+
+[0d:00.0] cxl-type3  8086:0d93  클래스 050210
+  +0x100  CXL DVSEC 0, 60바이트: CXL 장치
+          capability 0x001e: cache=0 io=1 mem=1 -&gt; Type 3
+          범위 1 크기: 256MB
+  +0x13c  CXL DVSEC 8, 36바이트: 레지스터 위치
+  +0x160  CXL DVSEC 5, 16바이트: 장치 GPF
+  +0x170  CXL DVSEC 7, 32바이트: Flex Bus 포트
+          링크에서 켜진 프로토콜: cache=0 io=1 mem=1
+  +0x190  확장 capability 0x002e
+  +0x200  확장 capability 0x0001</code></pre></div>
+        <p>세 가지를 확인한다. 첫째, 루트 포트에 버스 번호를 주기 전에는 뒤쪽 장치가 보이지 않는다. 라우터에 경로가 없으면 패킷이 가지 못하는 것과 같다. 둘째, <code>edu</code>는 확장 영역이 없는 옛 PCI 장치라 CXL 표시도 없다. 셋째, <code>0x001e</code>의 하위 세 비트가 110이므로 Type 3다.</p>
+        <p>클래스 <code>0502</code>는 CXL 메모리 장치를 뜻한다. Linux는 이 클래스 값으로 CXL 메모리 드라이버를 붙이고, <code>pci_find_dvsec_capability()</code>로 방금 한 탐색을 대신한다. DVSEC 8이 가리키는 레지스터 묶음은 Day 5의 HDM 디코더와 Day 31의 메일박스로 이어진다.</p></li>
+      <li><h3>capability 값만으로 종류를 맞힌다</h3>
+        <p>실행하기 전에 각 값의 하위 세 비트를 써 보고 종류를 먼저 정한다.</p>
+        <div class="code"><pre><code>./labs/day04/cxlprobe decode 0x2 0x3 0x7 0x1e</code></pre></div>
+        <div class="out">예상 출력:<pre><code>capability 0x0002: cache=0 io=1 mem=0 -&gt; 해당 없음(CXL.io만 있음)
+capability 0x0003: cache=1 io=1 mem=0 -&gt; Type 1
+capability 0x0007: cache=1 io=1 mem=1 -&gt; Type 2
+capability 0x001e: cache=0 io=1 mem=1 -&gt; Type 3</code></pre></div></li>
+      <li><h3>캐시가 이득일 때와 손해일 때를 센다</h3>
+        <p>호스트 메모리의 줄 하나를 CPU와 장치가 함께 쓰는 모형이다. 대문자는 CPU, 소문자는 장치이고 R은 읽기, W는 쓰기다. CXL.cache 쪽은 상태를 추적하며 메시지를 세고, PCIe 쪽은 장치가 접근할 때마다 DMA 패킷을 센다. 도어벨 같은 알림은 어느 쪽에서도 세지 않는다.</p>
+        <div class="code"><span class="file">labs/day04/cohsim.c</span><pre><code>// 호스트 메모리의 캐시 라인 하나를 CPU와 장치가 함께 쓸 때 링크 메시지를 센다.
+// 사용: ./cohsim          정해 둔 네 가지 순서를 비교한다
+//       ./cohsim WrrWr    한 순서를 단계별로 보여 준다 (R·W = CPU, r·w = 장치)
+#include &lt;stdio.h&gt;
+
+enum { I, S, E, M };                     /* 없음, 공유, 독점, 수정됨 */
+typedef struct { int h, d; } line;       /* 호스트 캐시와 장치 캐시의 상태 */
+
+/* 동작 하나를 처리하고 링크를 지난 CXL.cache 메시지 수를 돌려준다. 모르는 글자는 -1. */
+static int step(line *x, char op, const char **msg) {
+    int old = x-&gt;d;
+    switch (op) {
+    case 'r':
+        if (old != I) { *msg = "장치 캐시 적중"; return 0; }
+        x-&gt;d = S;
+        if (x-&gt;h &gt; S) x-&gt;h = S;          /* 고친 값이 있으면 호스트가 정리하고 공유한다 */
+        *msg = "RdShared, GO-S, Data";
+        return 3;
+    case 'w':
+        x-&gt;d = M;
+        x-&gt;h = I;
+        if (old == M) { *msg = "장치 캐시 적중"; return 0; }
+        if (old == S) { *msg = "RdOwnNoData, GO-E"; return 2; }
+        *msg = "RdOwn, GO-E, Data";
+        return 3;
+    case 'R':
+        if (x-&gt;h != I) { *msg = "호스트 캐시 적중"; return 0; }
+        x-&gt;h = old == I ? E : S;
+        if (old != M) { *msg = "호스트 DRAM에서 읽음"; return 0; }
+        x-&gt;d = S;
+        *msg = "스누프, 응답, Data";
+        return 3;
+    case 'W':
+        x-&gt;h = M;
+        x-&gt;d = I;
+        if (old == I) { *msg = "호스트 안에서 끝남"; return 0; }
+        if (old == M) { *msg = "SnpInv, RspIFwdM, Data"; return 3; }
+        *msg = "SnpInv, RspIHitSE";
+        return 2;
+    }
+    return -1;
+}
+
+static int run(const char *seq, int show, int *pcie) {
+    line x = {I, I};
+    int total = 0;
+    *pcie = 0;
+    for (const char *p = seq; *p; p++) {
+        const char *msg = "";
+        int n = step(&amp;x, *p, &amp;msg);
+        if (n &lt; 0) return -1;
+        total += n;
+        *pcie += *p == 'r' ? 2 : *p == 'w' ? 1 : 0;   /* MRd와 CplD, 또는 MWr */
+        if (show) printf("%c  H=%c D=%c  %d  %s\n", *p, "ISEM"[x.h], "ISEM"[x.d], n, msg);
+    }
+    return total;
+}
+
+int main(int argc, char **argv) {
+    int pcie;
+    if (argc &gt; 1) {
+        int cxl = run(argv[1], 1, &amp;pcie);
+        if (cxl &lt; 0) { fprintf(stderr, "R, W, r, w만 쓸 수 있다\n"); return 2; }
+        printf("합계: CXL.cache %d, PCIe DMA %d\n", cxl, pcie);
+        return 0;
+    }
+    static const char *seqs[] = {"rrrrrrrr", "wrwrwrwr", "WrWrWrWr", "RwRwRwRw"};
+    printf("%-10s %10s %9s\n", "sequence", "cxl.cache", "pcie_dma");
+    for (size_t i = 0; i &lt; sizeof seqs / sizeof *seqs; i++) {
+        int cxl = run(seqs[i], 0, &amp;pcie);
+        printf("%-10s %10d %9d\n", seqs[i], cxl, pcie);
+    }
+    return 0;
+}</code></pre></div>
+        <div class="code"><pre><code>clang -O2 -std=c11 -Wall -Wextra -o labs/day04/cohsim labs/day04/cohsim.c
+./labs/day04/cohsim | tee labs/day04/cohsim.txt
+./labs/day04/cohsim WrrWr</code></pre></div>
+        <div class="out">규칙대로 계산한 예상 출력:<pre><code>sequence    cxl.cache  pcie_dma
+rrrrrrrr            3        16
+wrwrwrwr            3        12
+WrWrWrWr           18         8
+RwRwRwRw           18         4
+
+W  H=M D=I  0  호스트 안에서 끝남
+r  H=S D=S  3  RdShared, GO-S, Data
+r  H=S D=S  0  장치 캐시 적중
+W  H=M D=I  2  SnpInv, RspIHitSE
+r  H=S D=S  3  RdShared, GO-S, Data
+합계: CXL.cache 8, PCIe DMA 6</code></pre></div>
+        <p>한쪽이 오래 붙잡고 쓰면 CXL.cache가 크게 유리하고, 양쪽이 번갈아 고치면 오히려 메시지가 늘어난다. 가속기와 CPU가 나눠 쓸 자료구조를 설계할 때는 줄이 오가는 횟수부터 센다.</p>
+        <p class="note">실제 구현은 더 복잡하다. 호스트가 처음부터 E 상태를 주거나, 장치가 상태 없이 값만 읽는 요청을 쓰기도 한다. 이 모형은 흐름의 대략적인 크기를 보는 용도다.</p></li>
+      <li><h3>결과를 기록한다</h3>
+        <div class="code"><pre><code>git add labs/day04/*.c labs/day04/*.txt
+git commit -m "Day 4: CXL DVSEC 탐색과 캐시 라인 메시지 모형"</code></pre></div></li>
+    </ol>
+    <div class="try">
+      <h3>직접 바꿔 볼 것</h3>
+      <ul>
+        <li><code>cxlprobe.c</code>에서 <code>memory-backend-ram</code>의 크기를 512M으로 바꾼다. 범위 1 크기가 512MB로 바뀌는지 본다. 이 필드는 256MB 단위로 크기를 적는다.</li>
+        <li><code>cohsim</code>에 <code>WWWWrrrr</code>와 <code>WrWrWrWr</code>를 넣어 비교한다. 쓰기와 읽기 횟수는 같은데 메시지는 3개와 18개로 갈린다. 모아서 쓰고 모아서 읽는 것이 왜 유리한지 한 문장으로 적는다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="quiz">
+  <div class="wrap">
+    <h2>확인 문제</h2>
+    <div class="quiz">
+      <div class="q"><p>1. 어떤 가속기의 DVSEC 0 capability 값이 <code>0x0003</code>이다. CPU가 이 가속기 안의 메모리를 일반 메모리처럼 캐시하며 읽을 수 있는가?</p>
+        <details><summary>답 보기</summary><p>없다. 비트 0(cache)과 비트 1(io)만 켜진 Type 1이다. 장치가 호스트 메모리를 캐시할 수는 있지만, CXL.mem이 없으므로 장치 메모리를 HDM으로 내주지 못한다. CPU는 CXL.io의 BAR를 통해 MMIO로 접근해야 한다.</p></details></div>
+      <div class="q"><p>2. CPU가 1μs마다 갱신하는 상태 값을 장치가 매번 읽는다. CXL.cache로 바꿨더니 링크 메시지가 늘었다. 이유와 줄이는 방법은?</p>
+        <details><summary>답 보기</summary><p>갱신할 때마다 호스트가 장치의 사본을 무효화하고, 장치는 줄을 다시 받아야 한다. 한 번에 메시지가 5개다. 갱신을 모아서 한 번에 쓰거나, 자주 바뀌는 값과 거의 바뀌지 않는 값을 서로 다른 캐시 라인에 둔다. 멀티스레드에서 false sharing을 피하는 방법과 같다.</p></details></div>
+      <div class="q"><p>3. 서버 네 대가 1TB 메모리 장치 하나를 256GB씩 나눠 쓴다. 이 구성에 꼭 CXL 3.0의 메모리 공유가 필요한가?</p>
+        <details><summary>답 보기</summary><p>필요 없다. 각 조각을 한 서버만 쓰므로 2.0의 풀링으로 된다. 공유는 여러 호스트가 같은 주소를 동시에 볼 때 필요하고, 그때는 다른 호스트의 캐시를 무효화할 수단이 있어야 한다. 하드웨어로 이 일을 하는 통로가 3.0의 back-invalidate다.</p></details></div>
+    </div>
+  </div>
+</section>
+
+<section class="more">
+  <div class="wrap">
+    <h2>더 보기</h2>
+    <ul>
+      <li><a href="https://arxiv.org/abs/2306.11227">An Introduction to the Compute Express Link (CXL) Interconnect</a> — CXL 설계에 참여한 저자들이 쓴 소개 논문. 오늘은 3장(프로토콜과 장치 종류)만 읽어도 된다.</li>
+      <li><a href="https://docs.kernel.org/driver-api/cxl/devices/device-types.html">Linux 커널 문서: CXL 장치 종류</a> — 커널이 Type 1, 2, 3과 여러 형태의 메모리 장치를 어떻게 부르는지 정리한 문서.</li>
+      <li><a href="https://www.qemu.org/docs/master/system/devices/cxl.html">QEMU 문서: Compute Express Link</a> — 실습에 쓴 장치 구성과 흉내 내는 범위. Day 9에서 자세히 읽는다.</li>
+    </ul>
+    <p class="license">실습 코드는 이 저장소의 일부로 자유롭게 고쳐 쓴다. 프로토콜 설명과 판별 차이는 공개 논문, CXL 컨소시엄의 공개 발표 자료, 커널과 QEMU 문서를 바탕으로 했다. 레지스터 위치는 Linux 7.4 문서 시점의 커널 헤더와 QEMU 11.0 소스로 확인했다.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p class="nextup">다음: Day 5 CXL 메모리 장치와 HDM 디코더 — CPU가 낸 물리 주소 하나가 어느 장치의 몇 번지로 가는지 누가, 어떻게 정하는가.</p>
+  <nav class="top" style="border:0;padding-left:0"><a data-nav="prev" hidden>← 이전</a><a class="home" href="../">목록</a><a data-nav="next" hidden>다음 →</a></nav>
+</footer>
+
+<script src="../assets/lesson.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const num = v => v.toLocaleString('ko-KR');
+
+const NUMS = [1, 2, 10, 100, 1000];
+const TYPES = {
+  pcie: {n: 'PCIe 장치', cache: 0, mem: 0, cxl: 0},
+  t1: {n: 'Type 1', cache: 1, mem: 0, cxl: 1},
+  t2: {n: 'Type 2', cache: 1, mem: 1, cxl: 1},
+  t3: {n: 'Type 3', cache: 0, mem: 1, cxl: 1}
+};
+const OPS = {find: '장치 알아보기', cpu: 'CPU가 장치 쪽을 읽기', dev: '장치가 호스트 메모리 읽기', inv: 'CPU가 고치고 장치가 다시 읽기'};
+const STATE = {I: 'I(없음)', S: 'S(공유)', E: 'E(독점)', M: 'M(수정됨)', no: '캐시 안 함', old: '옛 값의 사본', now: '최신 값의 사본'};
+
+let S = {ty: 't3', op: 'find', step: 0, ni: 2, pred: null, comp: null};
+let timer = 0, raf = 0;
+
+// 같은 일을 n번 반복할 때 링크를 지나는 메시지 수. 줄이 캐시에서 밀려나지 않는다고 본다.
+function count(ty, op, n) {
+  const t = TYPES[ty];
+  if (op === 'cpu') return t.mem ? (t.cache ? 3 : 2) : 2 * n;
+  if (op === 'dev') return t.cache ? 3 : 2 * n;
+  if (op === 'inv') return t.cache ? 5 * n : 2 * n;
+  return 2;
+}
+
+// 단계: t 제목, on 켜질 상자, lane 통로, dir 방향(h2d·d2h), lab 메시지, k 메시지 수, h·d 캐시 상태
+function steps(ty, op) {
+  const t = TYPES[ty];
+  if (op === 'find') {
+    const bits = `cache=${t.cache}, io=1, mem=${t.mem}`;
+    return [
+      {t: '호스트가 설정 공간을 읽는다', on: ['cpu', 'io'], lane: 'io', dir: 'h2d', lab: 'CfgRd', k: 1, h: 'no', d: 'no',
+        what: 'Day 3과 같은 설정 읽기다. CXL 장치인지 아직 모르므로 PCIe 장치를 찾는 절차를 그대로 쓴다. 그래서 CXL.io는 모든 CXL 장치에 꼭 있어야 한다.',
+        sock: '상대가 어떤 확장 기능을 아는지 모르니, 누구나 아는 기본 버전으로 먼저 말을 거는 것이다.'},
+      {t: t.cxl ? 'CXL DVSEC가 돌아온다' : 'CXL 표시가 없다', on: ['cpu', 'io'], lane: 'io', dir: 'd2h', lab: 'CplD', k: 1, h: 'no', d: 'no',
+        what: t.cxl ? `업체 번호 1E98인 DVSEC에 지원하는 프로토콜이 비트로 적혀 있다. 이 장치는 ${bits}다.` : '확장 capability를 끝까지 따라가도 업체 번호 1E98인 DVSEC가 없다. 보통 PCIe 장치로 다룬다.',
+        sock: '접속 직후 서버가 지원 기능 목록을 비트 플래그로 돌려주는 것과 같다.'},
+      {t: t.cxl ? `${t.n} 장치로 분류한다` : 'PCIe 드라이버만 붙인다', on: ['cpu'], lane: null, k: 0, h: 'no', d: 'no',
+        what: {t1: 'cache만 더 있으므로 Type 1이다. 장치가 호스트 메모리를 캐시할 수 있게 준비한다.', t2: 'cache와 mem이 모두 있으므로 Type 2다. 장치 메모리를 주소에 배치하고 양쪽 캐시를 함께 쓴다.', t3: 'mem만 더 있으므로 Type 3다. 장치 메모리를 호스트 주소에 배치하는 일이 남는다. Day 5의 HDM 디코더가 이 일을 한다.', pcie: 'BAR와 DMA만으로 대화한다. 장치 메모리를 캐시하거나 호스트 메모리를 장치가 캐시하는 통로는 없다.'}[ty],
+        sock: '협상 결과에 따라 이후에 쓸 메시지 종류를 정한다.'}
+    ];
+  }
+  if (op === 'cpu') {
+    if (t.mem) return [
+      {t: 'CPU 캐시에 없어 밖으로 나간다', on: ['cpu', 'ha'], lane: null, k: 0, h: 'I', d: t.cache ? 'I' : 'no',
+        what: '평범한 load 명령이다. 캐시에 줄이 없으면 홈 에이전트가 주소를 보고 장치 메모리에 속한 줄임을 안다. 프로그램은 일반 메모리와 구분하지 못한다.',
+        sock: '로컬 캐시에서 먼저 찾고, 없을 때만 원격 저장소에 묻는 클라이언트다.'},
+      {t: '호스트가 메모리 읽기를 보낸다', on: ['ha', 'dm'], lane: 'mem', dir: 'h2d', lab: 'MemRd', k: 1, h: 'I', d: t.cache ? 'I' : 'no',
+        what: '64바이트 줄 하나를 달라는 요청이다. 주소는 호스트 물리 주소이고, 장치가 자기 안의 위치로 바꾼다.',
+        sock: '키 하나로 고정 크기 블록을 요청하는 짧은 메시지다.'},
+      {t: '장치가 64바이트를 돌려준다', on: ['ha', 'dm', 'cpu'], lane: 'mem', dir: 'd2h', lab: t.cache ? 'Cmp-S, MemData' : 'MemData', k: t.cache ? 2 : 1, h: t.cache ? 'S' : 'E', d: t.cache ? 'I' : 'no',
+        what: t.cache ? 'Type 2는 장치도 이 메모리를 캐시할 수 있다. 그래서 장치가 자기 캐시를 확인한 뒤, 어떤 상태로 가져가도 되는지 알리는 응답을 데이터와 따로 보낸다.' : 'Type 3의 메모리는 호스트만 캐시한다. 상태를 조율할 상대가 없으므로 데이터 응답 하나로 끝난다.',
+        sock: t.cache ? '권한 응답과 본문이 서로 다른 채널로 온다.' : '요청 하나에 응답 하나인 단순한 조회다.'},
+      {t: '두 번째부터는 CPU 캐시에서 끝난다', on: ['cpu'], lane: null, k: 0, h: t.cache ? 'S' : 'E', d: t.cache ? 'I' : 'no',
+        what: '줄이 CPU 캐시에 남아 있는 동안에는 링크를 건너지 않는다. 반복 횟수를 늘려도 메시지 수가 그대로다.',
+        sock: '한 번 받은 응답을 로컬 캐시에서 계속 쓰는 것이다.'}
+    ];
+    const tgt = ty === 'pcie' ? ['io', 'dm'] : ['io'];
+    return [
+      {t: '캐시하지 않는 주소를 읽는다', on: ['cpu'], lane: null, k: 0, h: 'no', d: 'no',
+        what: (ty === 't1' ? 'Type 1에는 CXL.mem이 없다. 장치 안을 읽으려면 PCIe 장치처럼 BAR를 써야 한다. ' : '') + 'BAR 창은 보통 캐시하지 않는 매핑이다. 레지스터일 수도 있어서 옛 값을 재사용하면 안 되기 때문이다.',
+        sock: '응답을 저장하지 말라고 표시된 요청이다.'},
+      {t: '읽기 요청이 나간다', on: ['cpu', ...tgt], lane: 'io', dir: 'h2d', lab: 'MRd', k: 1, h: 'no', d: 'no',
+        what: 'Day 3에서 본 non-posted 읽기다. 응답이 올 때까지 load가 끝나지 않는다.',
+        sock: '동기 RPC를 보내고 recv()에서 기다리는 상태다.'},
+      {t: '값이 돌아온다', on: ['cpu', ...tgt], lane: 'io', dir: 'd2h', lab: 'CplD', k: 1, h: 'no', d: 'no',
+        what: '값은 레지스터에 들어가지만 캐시에는 남지 않는다.',
+        sock: '응답을 받아 쓰고 바로 버린다.'},
+      {t: '다시 읽으면 또 링크를 왕복한다', on: ['cpu', ...tgt], lane: 'io', dir: 'h2d', lab: '다음 MRd', k: 0, h: 'no', d: 'no',
+        what: '같은 주소라도 매번 요청과 응답이 하나씩 오간다. 메시지가 반복 횟수에 비례해서 늘어난다.',
+        sock: '캐시가 없는 클라이언트가 같은 조회를 되풀이하는 것이다.'}
+    ];
+  }
+  if (op === 'dev') {
+    if (t.cache) return [
+      {t: '장치 캐시에 줄이 없다', on: ['dc'], lane: null, k: 0, h: 'I', d: 'I',
+        what: '장치 안의 연산 회로가 호스트 메모리의 한 줄을 필요로 한다. 자기 캐시를 먼저 찾아본다.',
+        sock: '이번에는 장치가 로컬 캐시를 가진 클라이언트다.'},
+      {t: '장치가 공유 사본을 요청한다', on: ['dc', 'ha'], lane: 'cache', dir: 'd2h', lab: 'RdShared', k: 1, h: 'I', d: 'I',
+        what: '읽기만 할 것이니 공유 상태로 달라는 뜻이다. 고칠 생각이라면 RdOwn으로 독점 상태를 요청한다.',
+        sock: '읽기 잠금을 요청하는 것과 비슷하다. RdOwn은 쓰기 잠금이다.'},
+      {t: '호스트가 상태와 데이터를 준다', on: ['ha', 'dram', 'dc'], lane: 'cache', dir: 'h2d', lab: 'GO-S, Data', k: 2, h: 'I', d: 'S',
+        what: '홈 에이전트가 다른 캐시를 확인한 뒤 줄을 내준다. GO는 이제 이 상태로 써도 된다는 확정 응답이다. 호스트는 장치가 사본을 가졌다고 기록한다.',
+        sock: '임대권 승인과 본문이 함께 온다. 서버는 누구에게 빌려줬는지 적어 둔다.'},
+      {t: '두 번째부터는 장치 캐시에서 끝난다', on: ['dc'], lane: null, k: 0, h: 'I', d: 'S',
+        what: '호스트가 회수하기 전까지 장치는 링크를 건너지 않고 읽는다.',
+        sock: '임대 기간 동안 서버에 다시 묻지 않는다. 다만 만료 시각이 없고, 서버가 회수할 때 끝난다.'}
+    ];
+    return [
+      {t: '장치가 DMA 읽기를 준비한다', on: ['io'], lane: null, k: 0, h: 'I', d: 'no',
+        what: (ty === 't3' ? 'Type 3에는 CXL.cache가 없다. 필요하면 CXL.io로 DMA만 한다. ' : '') + '장치는 호스트 메모리의 사본을 가질 수 있지만, 그 사본이 최신인지는 하드웨어가 보장하지 않는다.',
+        sock: '파일을 내려받는 클라이언트다. 받은 뒤 원본이 바뀌어도 모른다.'},
+      {t: '장치가 읽기 요청을 보낸다', on: ['io', 'ha'], lane: 'io', dir: 'd2h', lab: 'MRd', k: 1, h: 'I', d: 'no',
+        what: 'Day 3에서 본 DMA 읽기다. 요청하는 쪽이 장치라는 점만 MMIO와 다르다.',
+        sock: '역할이 바뀌어 장치가 요청을 보낸다.'},
+      {t: '호스트가 데이터를 돌려준다', on: ['ha', 'dram', 'io'], lane: 'io', dir: 'h2d', lab: 'CplD', k: 1, h: 'I', d: 'now',
+        what: '호스트는 읽은 시점의 최신 값을 준다. 그러나 장치가 이 값을 갖고 있다는 사실은 추적하지 않는다.',
+        sock: '서버가 응답을 보내고 상대를 잊는다.'},
+      {t: '최신 값이 필요하면 또 읽는다', on: ['io', 'ha'], lane: 'io', dir: 'd2h', lab: '다음 MRd', k: 0, h: 'I', d: 'now',
+        what: '바뀌었는지 알 방법이 없으므로, 확실히 하려면 매번 다시 읽는다. 메시지가 횟수에 비례한다.',
+        sock: '변경 알림이 없어 주기적으로 폴링하는 것이다.'}
+    ];
+  }
+  if (t.cache) return [
+    {t: '양쪽이 같은 줄을 읽고 있다', on: ['cpu', 'dc'], lane: null, k: 0, h: 'S', d: 'S',
+      what: '둘 다 공유 상태다. 읽기만 하는 동안에는 아무 메시지도 오가지 않는다. 이제 CPU가 이 줄에 쓰려고 한다.',
+      sock: '두 클라이언트가 같은 항목을 캐시에 둔 상태다.'},
+    {t: '호스트가 장치의 사본을 회수한다', on: ['ha', 'dc'], lane: 'cache', dir: 'h2d', lab: 'SnpInv', k: 1, h: 'S', d: 'S',
+      what: '쓰기 전에 다른 사본을 모두 없애야 한다. 호스트는 장치가 이 줄을 가졌다고 기록해 두었으므로 그 장치에만 묻는다.',
+      sock: '서버가 보내는 캐시 무효화 알림이다. 답을 받아야 다음으로 간다.'},
+    {t: '장치가 지웠다고 답한다', on: ['dc', 'ha'], lane: 'cache', dir: 'd2h', lab: 'RspIHitSE', k: 1, h: 'S', d: 'I',
+      what: '이름 그대로 읽으면 된다. 최종 상태는 I이고, 지우기 전에는 S나 E로 갖고 있었다는 뜻이다. 고친 내용이 없으니 데이터는 보내지 않는다.',
+      sock: '무효화 완료 응답이다.'},
+    {t: 'CPU가 줄을 고친다', on: ['cpu'], lane: null, k: 0, h: 'M', d: 'I',
+      what: '이제 유일한 사본이므로 마음대로 쓴다. 이어서 여러 번 써도 링크는 조용하다.',
+      sock: '쓰기 잠금을 얻은 뒤의 로컬 갱신이다.'},
+    {t: '장치가 다시 읽으려고 요청한다', on: ['dc', 'ha'], lane: 'cache', dir: 'd2h', lab: 'RdShared', k: 1, h: 'M', d: 'I',
+      what: '사본이 사라졌으므로 장치는 자연스럽게 다시 요청한다. 소프트웨어가 사본을 버리라고 지시할 필요가 없다.',
+      sock: '캐시에 없으니 서버에 다시 묻는다.'},
+    {t: '새 값을 받는다', on: ['ha', 'cpu', 'dc'], lane: 'cache', dir: 'h2d', lab: 'GO-S, Data', k: 2, h: 'S', d: 'S',
+      what: '호스트가 CPU 캐시에 있던 새 값을 찾아 준다. 처음 상태로 돌아왔고, 한 바퀴에 메시지 5개가 들었다. 이 일을 반복하면 PCIe보다 메시지가 많다.',
+      sock: '갱신이 잦으면 무효화와 재요청이 계속 오간다. 캐시를 두는 이득이 사라지는 구간이다.'}
+  ];
+  return [
+    {t: '장치가 DMA로 떠 둔 사본이 있다', on: ['cpu', 'io'], lane: null, k: 0, h: 'S', d: 'now',
+      what: (ty === 't3' ? 'Type 3는 메모리를 늘려 주는 장치라 이렇게 쓰는 일이 드물다. 비교를 위해 CXL.io의 DMA로 그린다. ' : '') + '장치 안 버퍼에 옮겨 둔 값이다. 호스트는 이 사본의 존재를 모른다.',
+      sock: '예전에 내려받아 둔 파일이다.'},
+    {t: 'CPU가 고치면 장치 사본은 옛 값이 된다', on: ['cpu'], lane: null, k: 0, h: 'M', d: 'old',
+      what: '링크로는 아무 일도 일어나지 않는다. 드라이버가 도어벨로 알려 주지 않으면 장치는 옛 값을 계속 쓴다.',
+      sock: '서버 파일이 바뀌었는데 알림이 없는 상태다.'},
+    {t: '알림을 받은 장치가 다시 읽는다', on: ['io', 'ha'], lane: 'io', dir: 'd2h', lab: 'MRd', k: 1, h: 'M', d: 'old',
+      what: '언제 다시 읽을지는 소프트웨어가 정한다. 도어벨 쓰기 패킷은 이 비교에서 세지 않았다.',
+      sock: '변경 통지를 받고 다시 내려받는다.'},
+    {t: '새 값을 받는다', on: ['ha', 'cpu', 'io'], lane: 'io', dir: 'h2d', lab: 'CplD', k: 1, h: 'S', d: 'now',
+      what: '메시지는 2개로 적다. 대신 알리는 순서와 시점을 코드가 틀리지 않게 지켜야 한다.',
+      sock: '전송은 가볍지만 정합성은 응용 프로토콜의 책임이다.'}
+  ];
+}
+
+const COMP = {
+  cpu: {n: 'CPU 코어와 캐시', what: 'load와 store를 실행하고 64바이트 줄 단위로 캐시한다. CXL.mem으로 열린 메모리도 이 캐시에 들어온다.', sock: '로컬 캐시를 가진 클라이언트다.'},
+  ha: {n: '홈 에이전트', what: '주소마다 최신 값이 어디 있는지 조율하는 호스트 안의 회로다. 장치가 가져간 줄도 여기서 추적한다.', sock: '임대권을 내주고 회수하는 중앙 서버다.'},
+  dram: {n: '호스트 DRAM', what: 'CPU의 메모리 컨트롤러에 붙은 메모리다. 장치는 CXL.cache나 DMA로 여기에 접근한다.', sock: '원본 데이터가 있는 저장소다.'},
+  io: {n: '설정 공간, BAR, DMA', what: 'Day 3에서 다룬 PCIe 장치의 구성이다. CXL 장치에도 그대로 있고, 드라이버는 대부분 이쪽을 만진다.', sock: '접속, 협상, 제어 메시지를 맡는 관리 채널이다.'},
+  dc: {n: '장치 캐시', what: '호스트 메모리의 줄을 M, E, S, I 상태로 보관한다. Type 1과 Type 2에만 있다.', sock: '원격 서버의 항목을 캐시하는 클라이언트 쪽 저장소다.'},
+  dm: {n: '장치 메모리', what: '장치에 달린 DRAM이다. CXL.mem이 있으면 HDM으로 호스트 물리 주소에 놓여 일반 메모리처럼 쓰인다.', sock: '원격에 있지만 로컬처럼 접근하는 저장소다.'},
+  Lio: {n: 'CXL.io', what: 'PCIe의 TLP를 그대로 싣는 통로다. 모든 CXL 장치에 필수이고, 캐시 일관성은 약속하지 않는다.', sock: '가변 길이 메시지와 순서 규칙이 있는 기본 연결이다.'},
+  Lcache: {n: 'CXL.cache', what: '장치가 호스트 메모리를 캐시하기 위한 통로다. 요청은 장치가 시작하고, 회수는 호스트가 시작한다.', sock: '임대 요청과 무효화 알림이 오가는 채널이다.'},
+  Lmem: {n: 'CXL.mem', what: 'CPU가 장치 메모리를 읽고 쓰는 통로다. 64바이트 단위의 단순한 읽기와 쓰기로 이루어진다.', sock: '고정 크기 블록만 다루는 짧은 요청·응답 채널이다.'}
+};
+const BOX = {cpu: [14, 30, 200, 56], ha: [14, 102, 200, 56], dram: [14, 174, 200, 56], io: [476, 30, 210, 56], dc: [476, 102, 210, 56], dm: [476, 174, 210, 56]};
+const LANE = {io: 62, cache: 134, mem: 206};
+const X1 = 236, X2 = 454;
+
+function el(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function pickable(g, key) {
+  const pick = () => { stop(); S.comp = S.comp === key ? null : key; render(); };
+  g.addEventListener('click', pick);
+  g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+}
+
+function boxSub(k, st) {
+  const t = TYPES[S.ty], find = S.op === 'find';
+  if (k === 'cpu') return find ? '64바이트 줄 단위로 캐시' : '이 줄: ' + STATE[st.h];
+  if (k === 'ha') return '최신 값의 위치를 추적';
+  if (k === 'dram') return S.op === 'dev' || S.op === 'inv' ? '지금 다루는 줄의 원본' : 'CPU에 직접 연결';
+  if (k === 'io') return t.cxl ? 'CXL DVSEC 있음' : 'CXL DVSEC 없음';
+  if (k === 'dc') return !t.cache ? '없음' : find || S.op === 'cpu' ? '호스트 메모리를 캐시' : '이 줄: ' + STATE[st.d];
+  return t.mem ? 'HDM으로 호스트에 열림' : S.ty === 'pcie' ? 'BAR로만 보임' : 'HDM으로 열지 않음';
+}
+
+function drawBits(g) {
+  const t = TYPES[S.ty];
+  if (S.step === 0) {
+    g.append(el('text', {class: 'cap', x: 14, y: 272}, '아직 어떤 장치인지 모른다. 다음 단계에서 답이 온다.'));
+    return;
+  }
+  if (!t.cxl) {
+    g.append(el('text', {class: 'cap', x: 14, y: 272}, '업체 번호 1E98인 DVSEC가 없다.'));
+    g.append(el('text', {class: 'small', x: 14, y: 296}, '프로토콜 비트를 읽을 곳이 없으므로 보통 PCIe 장치다.'));
+    return;
+  }
+  g.append(el('text', {class: 'cap', x: 14, y: 272}, 'DVSEC 0의 capability 하위 세 비트'));
+  [['비트 2 · CXL.mem', t.mem], ['비트 1 · CXL.io', 1], ['비트 0 · CXL.cache', t.cache]].forEach(([n, v], i) => {
+    const x = 14 + i * 150, b = el('g', {class: 'bit' + (v ? ' one' : '')});
+    b.append(el('rect', {x, y: 288, width: 134, height: 42, rx: 4}));
+    b.append(el('text', {class: 'b', x: x + 67, y: 316, 'text-anchor': 'middle'}, v));
+    b.append(el('text', {class: 'small', x: x + 67, y: 350, 'text-anchor': 'middle'}, n));
+    g.append(b);
+  });
+  g.append(el('text', {class: 'cap', x: 478, y: 315}, '= ' + t.n));
+}
+
+function drawCounts(g) {
+  const n = NUMS[S.ni];
+  const other = S.ty !== 'pcie' ? 'pcie' : S.op === 'cpu' ? 't3' : 't1';
+  const rows = [[S.ty, count(S.ty, S.op, n)], [other, count(other, S.op, n)]];
+  const max = Math.max(rows[0][1], rows[1][1]);
+  g.append(el('text', {class: 'cap', x: 14, y: 272}, `같은 줄에 ${num(n)}번 반복할 때 링크를 지나는 메시지`));
+  const v = el('g', {class: S.pred ? '' : 'veil'});
+  rows.forEach(([ty, c], i) => {
+    const y = 296 + i * 50, w = Math.max(3, 540 * c / max);
+    v.append(el('text', {class: 'small', x: 14, y}, TYPES[ty].n));
+    v.append(el('rect', {class: 'mbar' + (i ? '' : ' on'), x: 14, y: y + 6, width: w, height: 18, rx: 2}));
+    v.append(el('text', {class: 'val', x: 14 + w + 8, y: y + 20}, num(c) + '개'));
+  });
+  g.append(v);
+}
+
+function draw(st) {
+  cancelAnimationFrame(raf);
+  const svg = $('pic'), t = TYPES[S.ty];
+  const focus = document.activeElement && document.activeElement.getAttribute('data-c');
+  svg.replaceChildren();
+  svg.append(el('text', {class: 'zonel', x: 14, y: 18}, '호스트'));
+  svg.append(el('text', {class: 'zonel', x: (X1 + X2) / 2, y: 18, 'text-anchor': 'middle'}, '링크 하나'));
+  svg.append(el('text', {class: 'zonel', x: 476, y: 18}, '장치'));
+
+  for (const k in LANE) {
+    const y = LANE[k], has = k === 'io' || t[k], on = st.lane === k;
+    const name = k === 'io' && !t.cxl ? 'PCIe TLP' : 'CXL.' + k + (has ? '' : ' 없음');
+    const g = el('g', {class: 'lane' + (has ? '' : ' none') + (on ? ' on' : '') + (S.comp === 'L' + k ? ' sel' : ''), tabindex: 0, role: 'button', 'aria-label': name + ' 설명 보기', 'data-c': 'L' + k});
+    g.append(el('rect', {class: 'hit', x: X1 - 6, y: y - 30, width: X2 - X1 + 12, height: 60}));
+    g.append(el('line', {class: 'ln', x1: X1, y1: y, x2: X2, y2: y}));
+    g.append(el('text', {class: 'nm', x: (X1 + X2) / 2, y: y - 12, 'text-anchor': 'middle'}, name));
+    pickable(g, 'L' + k);
+    svg.append(g);
+  }
+
+  for (const k in BOX) {
+    const [x, y, w, h] = BOX[k];
+    const none = (k === 'dc' && !t.cache) || (k === 'dm' && S.ty === 't1');
+    const g = el('g', {class: 'box' + (st.on.includes(k) ? ' on' : '') + (none ? ' none' : '') + (S.comp === k ? ' sel' : ''), tabindex: 0, role: 'button', 'aria-label': COMP[k].n + ' 설명 보기', 'data-c': k});
+    g.append(el('rect', {x, y, width: w, height: h, rx: 6}));
+    g.append(el('text', {class: 't', x: x + 14, y: y + 24}, COMP[k].n));
+    g.append(el('text', {class: 's', x: x + 14, y: y + 43}, boxSub(k, st)));
+    pickable(g, k);
+    svg.append(g);
+  }
+
+  if (st.lane) {
+    const y = LANE[st.lane], h2d = st.dir === 'h2d';
+    const a = h2d ? X1 + 6 : X2 - 6, b = h2d ? X2 - 6 : X1 + 6;
+    svg.append(el('text', {class: 'msg', x: (X1 + X2) / 2, y: y + 24, 'text-anchor': 'middle'}, h2d ? st.lab + ' →' : '← ' + st.lab));
+    const p = el('circle', {class: 'pkt', r: 8, cx: b, cy: y});
+    svg.append(p);
+    if (!calm.matches) {
+      let t0 = null;
+      const tick = now => {
+        if (t0 === null) t0 = now;
+        const u = Math.min(1, (now - t0) / 900);
+        p.setAttribute('cx', a + (b - a) * u);
+        if (u < 1) raf = requestAnimationFrame(tick);
+      };
+      p.setAttribute('cx', a);
+      raf = requestAnimationFrame(tick);
+    }
+  }
+
+  const low = el('g', {});
+  if (S.op === 'find') drawBits(low); else drawCounts(low);
+  svg.append(low);
+  if (focus) {
+    const f = svg.querySelector(`[data-c="${focus}"]`);
+    if (f) f.focus();
+  }
+}
+
+function stateText(st) {
+  if (S.op === 'find') return '아직 데이터를 주고받지 않는다.';
+  const t = TYPES[S.ty];
+  if (S.op === 'cpu') {
+    if (!t.mem) return 'CPU: 캐시 안 함. 읽을 때마다 장치에 묻는다.';
+    return 'CPU: ' + STATE[st.h] + (t.cache ? ', 장치 캐시: ' + STATE[st.d] : ', 장치 쪽 캐시 상태는 조율하지 않음');
+  }
+  return 'CPU: ' + STATE[st.h] + (t.cache ? ', 장치 캐시: ' : ', 장치 버퍼: ') + (st.d === 'no' ? '비어 있음' : STATE[st.d]);
+}
+
+function costText(all) {
+  if (S.op === 'find') return '설정 읽기는 장치를 준비할 때만 한다. 성능 비교에는 넣지 않는다.';
+  const sum = all.slice(0, S.step + 1).reduce((a, s) => a + s.k, 0);
+  if (!S.pred) return `이 단계까지 ${sum}개. 반복했을 때의 수는 예측을 고르면 보인다.`;
+  const n = NUMS[S.ni], c = count(S.ty, S.op, n), one = count(S.ty, S.op, 1);
+  const grows = count(S.ty, S.op, 2) !== one;
+  return `이 단계까지 ${sum}개. ${num(n)}번 반복하면 ${grows ? `${one} × ${num(n)} = ${num(c)}개` : `횟수와 상관없이 ${c}개`}`;
+}
+
+function render() {
+  const all = steps(S.ty, S.op);
+  S.step = Math.max(0, Math.min(all.length - 1, S.step));
+  const st = all[S.step], n = NUMS[S.ni], find = S.op === 'find';
+  document.querySelectorAll('#type button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === S.ty));
+  document.querySelectorAll('#op button').forEach(b => b.setAttribute('aria-pressed', b.dataset.o === S.op));
+  $('nl').hidden = find;
+  $('n').value = S.ni;
+  $('no').textContent = num(n) + '번';
+  $('prev').disabled = S.step === 0;
+  $('next').disabled = S.step === all.length - 1;
+  $('play').textContent = timer ? '멈춤' : '재생';
+
+  const tag = document.createElement('span');
+  tag.textContent = `${S.step + 1}/${all.length}`;
+  let line = st.t + '.';
+  if (!find) {
+    line += S.pred
+      ? ` ${num(n)}번 반복하면 ${TYPES[S.ty].n}는 ${num(count(S.ty, S.op, n))}개` + (S.ty === 'pcie' ? '의 메시지를 쓴다.' : `, PCIe 장치는 ${num(count('pcie', S.op, n))}개다.`)
+      : ' 위에서 예측을 고르면 아래 막대가 보인다.';
+  }
+  $('now').replaceChildren(tag, line);
+  $('cap').textContent = find
+    ? '점선은 이 장치에 없는 통로다. 상자나 통로를 누르면 설명이 바뀐다.'
+    : '막대는 계산한 메시지 수이고 시간이 아니다. 줄이 캐시에서 밀려나지 않는 경우다. 상자나 통로를 누르면 설명이 바뀐다.';
+
+  const c = S.comp ? COMP[S.comp] : null;
+  $('dName').textContent = c ? c.n : st.t;
+  $('dMod').textContent = c ? '구성 요소 · 다시 누르면 단계 설명으로 돌아간다' : `${TYPES[S.ty].n} · ${OPS[S.op]} · ${S.step + 1}/${all.length}단계`;
+  $('dWhat').textContent = (c || st).what;
+  $('dSock').textContent = (c || st).sock;
+  $('dState').textContent = stateText(st);
+  $('dCost').textContent = costText(all);
+  draw(st);
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = 0;
+}
+function go(k) {
+  S.comp = null;
+  S.step = k;
+  render();
+}
+
+$('type').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); S.ty = b.dataset.t; go(S.op === 'find' ? S.step : 0); } });
+$('op').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); S.op = b.dataset.o; go(0); } });
+$('n').addEventListener('input', e => { S.ni = +e.target.value; render(); });
+$('prev').addEventListener('click', () => { stop(); go(S.step - 1); });
+$('next').addEventListener('click', () => { stop(); go(S.step + 1); });
+$('play').addEventListener('click', () => {
+  if (timer) { stop(); render(); return; }
+  timer = setInterval(() => {
+    if (S.step >= steps(S.ty, S.op).length - 2) stop();
+    go(S.step + 1);
+  }, 2600);
+  go(0);
+});
+$('pred').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]');
+  if (!b) return;
+  stop();
+  S.pred = +b.dataset.p;
+  document.querySelectorAll('#pred button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  const cxl = count('t3', 'cpu', 1000), pcie = count('pcie', 'cpu', 1000);
+  $('verdict').textContent = (S.pred === cxl ? '맞다. ' : `${num(S.pred)}개로 보기 쉽지만 실제로는 훨씬 적다. `) +
+    `CXL.mem은 요청 1개와 데이터 응답 1개, 모두 ${cxl}개로 끝난다. PCIe BAR의 ${num(pcie)}개와 비교하면 ${num(pcie / cxl)}분의 1이다. 첫 번째 읽기에서 줄이 CPU 캐시에 들어오고 나머지 999번은 캐시에서 끝나기 때문이다.`;
+  S.ty = 't3';
+  S.op = 'cpu';
+  S.ni = 4;
+  go(3);
+});
+render();
+}
+</script>
+</body>
+</html>
