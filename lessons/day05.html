@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Day 5. CXL 메모리 장치와 HDM 디코더 · CXL 시스템 SW 56일</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Noto+Sans+KR:wght@400;700;900&family=Sofia+Sans+Condensed:wght@800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/lesson.css">
+<style>
+/* 이 교안 전용: 주소가 디코더를 지나는 그림 */
+.pred{border:2px solid var(--ac);border-radius:8px;padding:6px 16px 12px;margin:0 0 16px}
+.pred p{margin:8px 0}
+.pred .ctl{margin:6px 0 0}
+.verdict{font-weight:600;min-height:1.6em}
+.glab{font-size:13px;font-weight:600;color:var(--mut);margin:8px 0 4px}
+.hex{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:14px;color:var(--mut);margin:8px 0}
+.hex input{font:600 15px/1 ui-monospace,"SF Mono",Consolas,monospace;min-height:44px;width:9.5em;padding:0 10px;border:1.5px solid var(--ink);border-radius:6px;background:var(--bg);color:var(--ink)}
+.hex output{color:var(--ac);font-weight:600}
+.scroll{overflow-x:auto}
+@media(max-width:600px){#pic{min-width:600px}}
+.nd{cursor:pointer}
+.nd rect{fill:var(--u);stroke:var(--line);stroke-width:1.5}
+.nd .t{font-size:15px;font-weight:600;fill:var(--ink)}
+.nd .s{font-size:12px;fill:var(--mut)}
+.nd.on rect{stroke:var(--ac);stroke-width:3}
+.nd.sel rect{stroke:var(--ac2);stroke-width:3}
+.nd.none rect{fill:none;stroke-dasharray:5 5}
+.nd.none text{opacity:.6}
+.wire{fill:none;stroke:var(--line);stroke-width:3}
+.wire.none{stroke-width:1.5;stroke-dasharray:4 6}
+.wire.on{stroke:var(--ac);stroke-width:4}
+.pkt{fill:var(--ac);stroke:var(--bg);stroke-width:2}
+.cap{font-size:14px;font-weight:600;fill:var(--ink)}
+.small{font-size:12px;fill:var(--mut)}
+.cell{cursor:pointer}
+.cell rect{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
+.cell .n{font-size:11px;fill:var(--mut)}
+.cell .d{font-size:12px;font-weight:600;fill:var(--ink)}
+.cell.same rect{fill:var(--u);stroke:var(--ac2)}
+.cell.cur rect{fill:var(--ac);stroke:var(--ac)}
+.cell.cur text{fill:#fff}
+.seg rect{fill:var(--u);stroke:var(--line);stroke-width:1.5}
+.seg.pick rect{fill:var(--ac);stroke:var(--ac)}
+.seg text{font-size:16px;font-weight:600;fill:var(--ink)}
+.seg.pick text{fill:#fff}
+.veil{filter:blur(7px);opacity:.3}
+</style>
+</head>
+<body>
+<nav class="top"><a class="home" href="../">CXL 시스템 SW 56일</a><span>Day 5 / 56 · 1주차</span><span class="sp"></span><a data-nav="prev" hidden>← 이전</a><a data-nav="next" hidden>다음 →</a></nav>
+
+<header class="wrap">
+  <p class="kicker">Day 5 · CXL 메모리 장치와 HDM 디코더</p>
+  <h1>물리 주소 몇 비트가 장치를 고르고, 장치는 그 비트를 빼서 자기 주소를 만든다</h1>
+  <p class="lead">먼저 <b>예측</b>을 고르면 장치 안 주소의 계산이 드러난다. 그다음 <b>묶는 방식</b>과 <b>단위</b>, <b>주소</b>를 바꾸면, 주소 하나가 어느 브리지와 포트를 지나 어느 장치의 몇 번지에 닿는지 함께 바뀐다.</p>
+  <ul class="meta">
+    <li><span class="lab">오늘 목표</span><ul>
+      <li>호스트 물리 주소가 창, 호스트 브리지, 루트 포트를 거쳐 장치에 닿는 경로를 설명한다</li>
+      <li>인터리브 ways와 단위가 주어지면 장치 번호와 장치 안 주소를 계산한다</li>
+      <li>HDM 디코더의 레지스터를 직접 써서 장치 두 개를 하나로 묶는다</li></ul></li>
+    <li><span class="lab">예상 시간</span>85분</li>
+    <li><span class="lab">준비물</span>Xcode Command Line Tools(clang), 이미 설치한 QEMU(qemu-system-x86_64). 내려받을 파일 없음. VM 디스크도 만들지 않는다</li>
+  </ul>
+</header>
+
+<main>
+<div class="wrap stage">
+  <div>
+    <div class="pred" id="pred">
+      <p><b>예측 먼저.</b> 256MB 장치 두 개를 256바이트 단위로 번갈아 쓰도록 묶었다. 묶은 영역의 시작에서 <code>0x300</code> 떨어진 주소는 두 번째 장치로 간다. 그 장치 안에서는 몇 번지일까?</p>
+      <div class="ctl" role="group" aria-label="예측">
+        <button data-p="768">그대로 0x300</button>
+        <button data-p="384">절반인 0x180</button>
+        <button data-p="256">0x100</button>
+      </div>
+      <p class="verdict" id="verdict" aria-live="polite"></p>
+    </div>
+    <p class="glab">묶는 방식</p>
+    <div class="ctl" id="cfg" role="group" aria-label="묶는 방식">
+      <button data-c="one">장치 하나</button>
+      <button data-c="hb">같은 브리지의 둘</button>
+      <button data-c="x">브리지마다 하나씩 둘</button>
+      <button data-c="four">넷 모두</button>
+    </div>
+    <p class="glab">인터리브 단위</p>
+    <div class="ctl" id="gran" role="group" aria-label="인터리브 단위">
+      <button data-g="256">256바이트</button>
+      <button data-g="1024">1KB</button>
+      <button data-g="4096">4KB</button>
+    </div>
+    <label class="slider">보고 있는 조각 <output id="bo"></output>
+      <input type="range" id="blk" min="0" max="15" step="1" value="3" aria-label="조각 번호">
+    </label>
+    <div class="hex"><label for="off">창 안 위치(16진수)</label><input id="off" type="text" value="0x300" autocomplete="off" spellcheck="false"><output id="offE" aria-live="polite"></output></div>
+    <div class="ctl" role="group" aria-label="단계 이동">
+      <button id="prev">이전 단계</button>
+      <button id="next">다음 단계</button>
+      <button id="play" class="go">재생</button>
+    </div>
+    <p class="now" id="now" aria-live="polite"></p>
+    <figure>
+      <div class="scroll"><svg id="pic" viewBox="0 0 700 580" role="group" aria-label="호스트 물리 주소가 디코더를 지나 장치에 닿는 경로"></svg></div>
+      <figcaption>상자를 누르면 그 부품의 설정이, 조각을 누르면 그 주소의 경로가 보인다. 비교하기 쉽게 네 방식 모두 같은 주소의 창으로 그렸다. 실제로는 펌웨어가 방식마다 다른 창을 둔다.</figcaption>
+    </figure>
+  </div>
+  <aside class="det" aria-live="polite">
+    <h2 id="dName"></h2>
+    <p class="mod" id="dMod"></p>
+    <dl>
+      <dt>무슨 일을 하나</dt><dd id="dWhat"></dd>
+      <dt>이 주소로 계산하면</dt><dd class="hook" id="dCalc"></dd>
+      <dt>적혀 있는 설정</dt><dd id="dReg"></dd>
+      <dt>네트워크에 빗대면</dt><dd id="dNet"></dd>
+    </dl>
+  </aside>
+</div>
+
+<section class="dark">
+  <div class="wrap">
+    <h2>길을 고르는 디코더가 여러 단이고, 주소를 고쳐 쓰는 디코더는 장치에만 있다</h2>
+    <p class="sub">디코더는 주소 범위 하나와 그 범위를 보낼 곳을 적어 둔 레지스터 묶음이다. Day 4에서 말한 HDM, 곧 호스트에 내준 장치 메모리는 이 디코더들이 이어져야 비로소 주소를 얻는다.</p>
+    <div class="steps">
+      <div class="st"><div class="who">1단 · 펌웨어가 정함</div><div class="what">고정 메모리 창</div><p>호스트 물리 주소(HPA)의 한 구간을 CXL용으로 떼어 놓고, 어느 호스트 브리지로 보낼지 정한다. OS는 바꾸지 못하고 ACPI의 CEDT 표에서 읽기만 한다.</p></div>
+      <div class="st"><div class="who">2단 · OS가 설정</div><div class="what">호스트 브리지</div><p>창에서 받은 주소를 아래쪽 루트 포트 중 하나로 보낸다. 중간에 스위치가 있으면 스위치에도 같은 모양의 디코더가 있다.</p></div>
+      <div class="st"><div class="who">3단 · OS가 설정</div><div class="what">장치</div><p>더 보낼 곳이 없다. 대신 받은 HPA를 장치 물리 주소(DPA)로 바꿔 자기 DRAM의 몇 번지인지 정한다.</p></div>
+    </div>
+    <p style="margin-top:20px">앞의 두 단은 주소를 고치지 않고 그대로 넘긴다. IP 라우터가 목적지 주소를 보고 다음 홉만 고르는 것과 같다. 장치의 디코더는 마지막에서 주소를 바꾸는 NAT에 가깝다. 이 변환을 장치가 하므로, 장치는 자기가 어떤 묶음에 들어 있는지 알아야 한다.</p>
+    <p>Linux는 이 셋을 루트 디코더, 스위치 디코더, 엔드포인트 디코더라고 부른다. 호스트 브리지의 디코더도 스위치 디코더로 분류한다. 서로 맞물린 디코더 한 벌을 묶은 것이 <b>region</b>이고, Day 12에서 직접 만든다.</p>
+    <p>루트 포트 자체에는 그림에서 계산할 것이 없다. 포트가 하나뿐인 호스트 브리지는 고를 일이 없으므로 디코더를 아예 두지 않을 수도 있다. QEMU도 그렇게 동작한다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>인터리브는 지연이 아니라 대역폭을 늘리려고 주소를 잘게 섞는다</h2>
+    <p class="sub">장치를 차례로 이어 붙여도 용량은 늘어난다. 그런데도 번갈아 섞는 이유는 연속된 접근을 여러 링크에 동시에 태우기 위해서다. 디스크의 RAID 0과 같은 생각이다.</p>
+    <div class="cmp">
+      <div><h3>이어 붙이기</h3>
+        <p>앞쪽 256MB는 장치 0, 다음 256MB는 장치 1에 둔다. 배열 하나를 순서대로 읽는 동안에는 한 장치의 링크만 바쁘고 다른 링크는 논다.</p></div>
+      <div><h3>번갈아 섞기</h3>
+        <p>256바이트마다 장치를 바꾼다. 4KB 페이지 하나가 16조각으로 나뉘어 두 장치에 8조각씩 퍼진다. 순차 접근이 두 링크를 함께 쓴다.</p></div>
+    </div>
+    <p style="margin-top:22px">캐시에 없는 load 한 번은 여전히 장치 하나를 왕복한다. Day 1의 포인터 추적처럼 한 번에 하나씩 읽는 프로그램은 인터리브로 빨라지지 않는다. 대가도 있다. 묶음 중 장치 하나가 고장 나면 섞어 둔 전체 영역을 쓸 수 없다.</p>
+    <h3>단마다 보는 비트가 다르다</h3>
+    <p>몇 갈래로 나누는지를 <b>ways</b>, 한 번에 이어서 보내는 크기를 <b>단위</b>(granularity)라고 한다. 장치 네 개를 256바이트 단위로 묶으면 다음과 같이 나뉜다.</p>
+    <table>
+      <thead><tr><th>디코더</th><th>ways</th><th>단위</th><th>하는 일</th></tr></thead>
+      <tbody>
+        <tr><td>고정 메모리 창</td><td>2</td><td>256바이트</td><td>비트 8로 호스트 브리지를 고른다</td></tr>
+        <tr><td>호스트 브리지</td><td>2</td><td>512바이트</td><td>비트 9로 루트 포트를 고른다</td></tr>
+        <tr><td>장치</td><td>4</td><td>256바이트</td><td>비트 8과 9를 빼고 위쪽을 당겨 DPA를 만든다</td></tr>
+      </tbody>
+    </table>
+    <p>아래 단의 단위는 위 단의 <code>단위 × ways</code>다. 위에서 이미 쓴 비트를 다시 보면 늘 같은 쪽으로 가므로, 그다음 비트를 봐야 한다. 반면 장치에는 자기 윗단의 2가 아니라 묶음 전체의 4를 적는다. 위에서 쓰인 비트를 모두 빼야 빈자리가 생기지 않기 때문이다.</p>
+    <p class="note">고를 수 있는 단위는 256바이트부터 16KB까지 2의 거듭제곱이다. ways는 1, 2, 4, 8, 16과 3, 6, 12가 있다. 3의 배수는 비트를 떼는 것만으로 되지 않고 나눗셈이 들어가므로 오늘은 2의 거듭제곱만 다룬다.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>디코더 설정은 값을 쓰고, 확정을 요청하고, 확정됐는지 읽어야 끝난다</h2>
+    <p class="sub">디코더 하나는 32바이트짜리 레지스터 묶음이다. 64비트 값도 32비트씩 나눠 쓰므로, 쓰는 도중의 반쪽짜리 설정이 적용되면 안 된다. 그래서 마지막에 확정 비트를 따로 둔다.</p>
+    <table>
+      <thead><tr><th>HDM 레지스터 시작에서</th><th>이름</th><th>내용</th></tr></thead>
+      <tbody>
+        <tr><td><code>0x10</code>, <code>0x14</code></td><td>Base Low, High</td><td>맡을 HPA 구간의 시작. 256MB 단위</td></tr>
+        <tr><td><code>0x18</code>, <code>0x1C</code></td><td>Size Low, High</td><td>구간의 크기. 묶음 전체의 크기를 적는다</td></tr>
+        <tr><td><code>0x20</code></td><td>Control</td><td>비트 0~3 단위(IG), 비트 4~7 ways(IW), 비트 9 COMMIT, 비트 10 COMMITTED, 비트 11 오류, 비트 12 호스트 전용</td></tr>
+        <tr><td><code>0x24</code>, <code>0x28</code></td><td>Target List</td><td>브리지와 스위치에서는 순번별 포트 번호를 1바이트씩. 장치에서는 같은 자리가 건너뛸 DPA 크기(DPA Skip)다</td></tr>
+      </tbody>
+    </table>
+    <p>위는 0번 디코더의 위치이고, n번은 <code>0x20 × n</code>을 더한다. IG에는 <code>log2(단위) - 8</code>, 2의 거듭제곱 ways라면 IW에는 <code>log2(ways)</code>를 적는다. 256바이트는 0, 2-way는 1이다.</p>
+    <div class="steps">
+      <div class="st"><div class="who">1단계</div><div class="what">값을 쓴다</div><p>Base, Size, Target List를 쓴다. 아직 아무 주소도 이 디코더로 오지 않는다.</p></div>
+      <div class="st"><div class="who">2단계</div><div class="what">확정을 요청한다</div><p>IG, IW와 함께 COMMIT 비트를 1로 쓴다.</p></div>
+      <div class="st"><div class="who">3단계</div><div class="what">답을 읽는다</div><p>COMMITTED나 오류 비트가 설 때까지 기다린다. Linux 드라이버는 최대 20ms를 기다린다.</p></div>
+    </div>
+    <p style="margin-top:20px">설정 메시지를 여러 개 보낸 뒤 commit을 보내고 ACK를 기다리는 프로토콜과 같은 모양이다. Linux는 한 포트 안에서 번호가 낮은 디코더부터 확정하고, region 하나를 확정할 때는 장치 쪽에서 위로 올라간다. 위쪽 길이 열릴 때 아래쪽은 이미 준비되어 있다.</p>
+  </div>
+</section>
+
+<section id="lab">
+  <div class="wrap">
+    <h2>실습: 디코더를 직접 써서 장치 두 개를 하나로 묶는다</h2>
+    <p class="sub">저장소 루트(<code>~/cxl-systems-study</code>)에서 진행한다. Day 4처럼 QEMU를 qtest로 다루므로 게스트 OS도 커널 모듈도 없다. macOS 커널은 건드리지 않는다.</p>
+    <ol class="lab">
+      <li><h3>주소 계산을 먼저 코드로 확인한다</h3>
+        <p>같은 계산을 두 번 구현한다. 하나는 사람이 읽기 쉬운 나눗셈이고, 하나는 하드웨어처럼 비트를 떼는 방식이다. 인자 없이 실행하면 둘이 같은지, 거꾸로 돌려도 원래 위치가 나오는지 검사한다.</p>
+        <div class="code"><span class="file">labs/day05/hdmcalc.c</span><pre><code>// 묶은 영역 안의 위치를 (장치 순번, 장치 안 주소 DPA)로 바꾼다.
+// 사용: ./hdmcalc                     여러 조합으로 계산을 검사한다
+//       ./hdmcalc ways 단위 위치...   주어진 위치를 계산한다
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+typedef struct { unsigned pos; uint64_t dpa; } loc;
+
+/* 조각 번호를 장치 수로 나눈다. 나머지가 장치, 몫이 장치 안 조각 번호다. */
+static loc by_div(uint64_t off, unsigned ways, unsigned gran) {
+    uint64_t block = off / gran;
+    loc l = {(unsigned)(block % ways), block / ways * gran + off % gran};
+    return l;
+}
+
+/* 디코더처럼 비트로 계산한다. iw = log2(ways), ig = log2(gran) - 8 */
+static loc by_bits(uint64_t off, unsigned iw, unsigned ig) {
+    unsigned s = 8 + ig;
+    uint64_t low = off &amp; ((1ull &lt;&lt; s) - 1);
+    loc l;
+    l.pos = (unsigned)((off &gt;&gt; s) &amp; ((1u &lt;&lt; iw) - 1));
+    l.dpa = ((off &gt;&gt; (s + iw)) &lt;&lt; s) | low;
+    return l;
+}
+
+/* 거꾸로: 장치 순번과 DPA에서 영역 안의 위치를 되찾는다. */
+static uint64_t back(loc l, unsigned ways, unsigned gran) {
+    return (l.dpa / gran * ways + l.pos) * gran + l.dpa % gran;
+}
+
+/* lo부터 hi까지의 2의 거듭제곱이면 log2(v / lo), 아니면 -1 */
+static int step_of(unsigned long v, unsigned long lo, unsigned long hi) {
+    int n = 0;
+    for (unsigned long x = lo; x &lt;= hi; x *= 2, n++)
+        if (x == v) return n;
+    return -1;
+}
+
+static int self_test(void) {
+    unsigned long count = 0;
+    for (unsigned iw = 0; iw &lt;= 4; iw++) {
+        for (unsigned ig = 0; ig &lt;= 6; ig++) {
+            unsigned ways = 1u &lt;&lt; iw, gran = 256u &lt;&lt; ig;
+            for (uint64_t off = 0; off &lt; (uint64_t)ways * gran * 4; off += 64) {
+                loc a = by_div(off, ways, gran), b = by_bits(off, iw, ig);
+                if (a.pos != b.pos || a.dpa != b.dpa || back(a, ways, gran) != off) {
+                    printf("불일치: ways=%u 단위=%u 위치=0x%llx\n",
+                           ways, gran, (unsigned long long)off);
+                    return 1;
+                }
+                count++;
+            }
+        }
+    }
+    printf("위치 %lu개 검사: 두 계산과 역변환이 모두 일치\n", count);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 1) return self_test();
+    int iw = argc &gt; 3 ? step_of(strtoul(argv[1], NULL, 0), 1, 16) : -1;
+    int ig = argc &gt; 3 ? step_of(strtoul(argv[2], NULL, 0), 256, 16384) : -1;
+    if (iw &lt; 0 || ig &lt; 0) {
+        fprintf(stderr, "사용: %s ways(1,2,4,8,16) 단위(256~16384) 위치...\n", argv[0]);
+        return 2;
+    }
+    printf("ways=%d(IW=%d) 단위=%d(IG=%d)\n", 1 &lt;&lt; iw, iw, 256 &lt;&lt; ig, ig);
+    for (int i = 3; i &lt; argc; i++) {
+        uint64_t off = strtoull(argv[i], NULL, 0);
+        loc l = by_bits(off, (unsigned)iw, (unsigned)ig);
+        printf("위치 0x%06llx -&gt; 순번 %u, DPA 0x%06llx\n",
+               (unsigned long long)off, l.pos, (unsigned long long)l.dpa);
+    }
+    return 0;
+}</code></pre></div>
+        <div class="code"><pre><code>mkdir -p labs/day05
+clang -O2 -std=c11 -Wall -Wextra -o labs/day05/hdmcalc labs/day05/hdmcalc.c
+./labs/day05/hdmcalc
+./labs/day05/hdmcalc 2 256 0x0 0x100 0x200 0x300 0x340
+./labs/day05/hdmcalc 4 4096 0x300 0x5000 0x12345</code></pre></div>
+        <div class="out">규칙대로 계산한 예상 출력:<pre><code>위치 62992개 검사: 두 계산과 역변환이 모두 일치
+ways=2(IW=1) 단위=256(IG=0)
+위치 0x000000 -&gt; 순번 0, DPA 0x000000
+위치 0x000100 -&gt; 순번 1, DPA 0x000000
+위치 0x000200 -&gt; 순번 0, DPA 0x000100
+위치 0x000300 -&gt; 순번 1, DPA 0x000100
+위치 0x000340 -&gt; 순번 1, DPA 0x000140
+ways=4(IW=2) 단위=4096(IG=4)
+위치 0x000300 -&gt; 순번 0, DPA 0x000300
+위치 0x005000 -&gt; 순번 1, DPA 0x001000
+위치 0x012345 -&gt; 순번 2, DPA 0x004345</code></pre></div>
+        <p>역변환이 성립한다는 것은 서로 다른 두 주소가 같은 칸에 겹치지 않고, 쓰지 않는 칸도 없다는 뜻이다. 순번은 묶음 안의 차례이며, 실제 장치 번호는 Target List가 정한다.</p></li>
+
+      <li><h3>QEMU의 디코더 레지스터를 직접 쓴다</h3>
+        <p>호스트 브리지 하나 아래에 루트 포트 두 개와 256MB 장치 두 개를 둔다. 순서는 이렇다. 장치의 BAR 0을 열고, 컴포넌트 레지스터 안에서 HDM 디코더를 찾고, 브리지와 두 장치에 같은 구간을 적는다.</p>
+        <p>컴포넌트 레지스터는 64KB 구역이고, <code>0x1000</code>부터 CXL.cache와 CXL.mem용 레지스터가 있다. 여기에도 목록이 있어 번호 5번 항목이 HDM 디코더의 위치를 알려 준다. Day 4에서 확장 capability를 따라간 것과 같은 방식이다.</p>
+        <p>묶인 상태로 조각 8개에 번호를 쓴 다음, 디코더를 장치 하나짜리 설정으로 바꿔 각 장치의 앞부분을 그대로 읽는다. 같은 메모리를 다른 매핑으로 다시 보는 셈이라, 데이터가 실제로 놓인 DPA가 드러난다.</p>
+        <div class="code"><span class="file">labs/day05/hdmlab.c</span><pre><code>// QEMU의 HDM 디코더를 게스트 OS 없이 설정해 장치 두 개를 인터리브로 묶는다.
+// 사용: ./hdmlab [단위]   (256~16384, 기본 256)
+#include &lt;signal.h&gt;
+#include &lt;stdarg.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;sys/socket.h&gt;
+#include &lt;sys/wait.h&gt;
+#include &lt;unistd.h&gt;
+
+#define ECAM    0xB0000000u       /* 설정 공간을 펼칠 주소. Day 4와 같다 */
+#define MMIO    0xE0000000u       /* 장치 BAR를 놓을 주소 */
+#define CHBCR   0x100000000ull    /* 호스트 브리지 레지스터. -m 128이면 4GB 바로 위 */
+#define WINDOW  0x110000000ull    /* 고정 메모리 창. 그다음 256MB 경계 */
+#define DEVSIZE 0x10000000ull     /* 장치 하나의 크기 256MB */
+#define BLOCKS  8
+
+static FILE *rx, *tx;
+static pid_t qemu;
+
+static void stop_qemu(void) {
+    if (qemu &gt; 0) { kill(qemu, SIGTERM); waitpid(qemu, NULL, 0); }
+}
+static void die(const char *why) { fprintf(stderr, "%s\n", why); exit(1); }
+
+static void start_qemu(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); exit(1); }
+    qemu = fork();
+    if (qemu &lt; 0) { perror("fork"); exit(1); }
+    if (qemu == 0) {
+        dup2(sv[1], 0);
+        dup2(sv[1], 1);
+        close(sv[0]);
+        close(sv[1]);
+        execlp("qemu-system-x86_64", "qemu-system-x86_64",
+               "-M", "q35,cxl=on", "-accel", "qtest", "-m", "128",
+               "-display", "none", "-nodefaults",
+               "-object", "memory-backend-ram,id=vmem0,size=256M",
+               "-object", "memory-backend-ram,id=vmem1,size=256M",
+               "-device", "pxb-cxl,bus_nr=12,bus=pcie.0,id=cxl.1",
+               "-device", "cxl-rp,port=0,bus=cxl.1,id=rp0,chassis=0,slot=2,addr=0",
+               "-device", "cxl-rp,port=1,bus=cxl.1,id=rp1,chassis=0,slot=3,addr=1",
+               "-device", "cxl-type3,bus=rp0,volatile-memdev=vmem0,id=mem0",
+               "-device", "cxl-type3,bus=rp1,volatile-memdev=vmem1,id=mem1",
+               "-M", "cxl-fmw.0.targets.0=cxl.1,cxl-fmw.0.size=1G",
+               "-qtest", "stdio", "-qtest-log", "none", (char *)NULL);
+        perror("qemu-system-x86_64");
+        _exit(127);
+    }
+    close(sv[1]);
+    signal(SIGPIPE, SIG_IGN);
+    atexit(stop_qemu);
+    rx = fdopen(sv[0], "r");
+    tx = fdopen(dup(sv[0]), "w");
+    if (!rx || !tx) { perror("fdopen"); exit(1); }
+}
+
+/* 요청 한 줄을 보내고 "OK [값]" 한 줄을 받는다. */
+static uint64_t qt(const char *fmt, ...) {
+    char line[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(tx, fmt, ap);
+    va_end(ap);
+    fputc('\n', tx);
+    fflush(tx);
+    if (!fgets(line, sizeof line, rx) || strncmp(line, "OK", 2) != 0)
+        die("QEMU가 OK로 답하지 않았다");
+    return strtoull(line + 2, NULL, 0);
+}
+
+static uint32_t rd(uint64_t a) { return (uint32_t)qt("readl 0x%llx", (unsigned long long)a); }
+static void wr(uint64_t a, uint32_t v) { qt("writel 0x%llx 0x%x", (unsigned long long)a, v); }
+static uint64_t load(uint64_t a) { return qt("readq 0x%llx", (unsigned long long)a); }
+static void store(uint64_t a, unsigned v) { qt("writeq 0x%llx 0x%x", (unsigned long long)a, v); }
+
+static uint64_t ecam(unsigned bus, unsigned dev) {
+    return ECAM + (bus &lt;&lt; 20) + (dev &lt;&lt; 15);
+}
+
+/* 컴포넌트 레지스터의 항목 목록에서 HDM 디코더(번호 5)를 찾는다. */
+static uint64_t find_hdm(const char *name, uint64_t comp) {
+    uint64_t cm = comp + 0x1000;
+    uint32_t head = rd(cm);
+    if ((head &amp; 0xffffu) != 1) die("컴포넌트 레지스터가 보이지 않는다");
+    for (unsigned i = 1; i &lt;= head &gt;&gt; 24; i++) {
+        uint32_t c = rd(cm + 4 * i);
+        if ((c &amp; 0xffffu) != 5) continue;
+        uint64_t hdm = cm + (c &gt;&gt; 20);
+        uint32_t cap = rd(hdm);
+        unsigned n = cap &amp; 0xfu;
+        printf("%s: HDM 레지스터 +0x%llx, 디코더 %u개, 대상 최대 %u개\n", name,
+               (unsigned long long)(hdm - comp), n ? n * 2 : 1, cap &gt;&gt; 4 &amp; 0xfu);
+        wr(hdm + 0x04, 2);                       /* HDM 디코더 기능을 켠다 */
+        return hdm;
+    }
+    die("HDM 디코더가 없다");
+    return 0;
+}
+
+/* 0번 디코더를 설정하고 확정한 뒤 Control 값을 돌려준다. */
+static uint32_t program(uint64_t hdm, uint64_t size, unsigned ig, unsigned iw, uint32_t targets) {
+    wr(hdm + 0x20, 0);                           /* 이전 확정을 푼다 */
+    wr(hdm + 0x14, (uint32_t)(WINDOW &gt;&gt; 32));
+    wr(hdm + 0x10, (uint32_t)WINDOW);
+    wr(hdm + 0x1c, (uint32_t)(size &gt;&gt; 32));
+    wr(hdm + 0x18, (uint32_t)size);
+    wr(hdm + 0x28, 0);
+    wr(hdm + 0x24, targets);                     /* 장치에서는 DPA Skip이므로 0 */
+    wr(hdm + 0x20, 1u &lt;&lt; 12 | 1u &lt;&lt; 9 | iw &lt;&lt; 4 | ig);   /* 호스트 전용, COMMIT */
+    uint32_t ctrl = rd(hdm + 0x20);              /* QEMU는 곧바로 확정한다 */
+    if (!(ctrl &amp; 1u &lt;&lt; 10)) die("COMMITTED 비트가 서지 않았다");
+    return ctrl;
+}
+
+int main(int argc, char **argv) {
+    unsigned gran = argc &gt; 1 ? (unsigned)strtoul(argv[1], NULL, 0) : 256, ig = 0;
+    while (ig &lt; 7 &amp;&amp; 256u &lt;&lt; ig != gran) ig++;
+    if (ig == 7) die("단위는 256부터 16384까지 2의 거듭제곱이다");
+
+    start_qemu();
+    qt("outl 0xcf8 0x80000060");                 /* Day 4처럼 ECAM을 연다 */
+    qt("outl 0xcfc 0x%x", ECAM | 1u);
+
+    uint64_t hb = find_hdm("호스트 브리지", CHBCR), ep[2];
+    for (unsigned i = 0; i &lt; 2; i++) {
+        uint64_t port = ecam(12, i), dev = ecam(13 + i, 0);
+        uint32_t bar = MMIO + i * 0x100000u;
+        wr(port + 0x18, (13 + i) &lt;&lt; 16 | (13 + i) &lt;&lt; 8 | 12);  /* 버스 번호 */
+        wr(port + 0x20, bar | bar &gt;&gt; 16);        /* 포트가 통과시킬 1MB 주소 창 */
+        wr(port + 0x04, 6);                      /* 메모리 접근과 버스 마스터 허용 */
+        if (rd(dev) != 0x0d938086u) die("cxl-type3 장치가 보이지 않는다");
+        wr(dev + 0x10, bar);                     /* BAR 0: 컴포넌트 레지스터 */
+        wr(dev + 0x14, 0);
+        wr(dev + 0x04, 6);
+        ep[i] = find_hdm(i ? "mem1" : "mem0", bar);
+    }
+
+    store(WINDOW, 0x1234);
+    printf("\n[1] 설정 전: 0x1234를 쓰고 읽으면 0x%llx\n", (unsigned long long)load(WINDOW));
+
+    /* 브리지: 순번 0은 포트 0, 순번 1은 포트 1. 장치: 묶음 전체의 ways와 단위 */
+    uint32_t a = program(hb, 2 * DEVSIZE, ig, 1, 0x0100);
+    uint32_t b = program(ep[0], 2 * DEVSIZE, ig, 1, 0);
+    uint32_t c = program(ep[1], 2 * DEVSIZE, ig, 1, 0);
+    printf("\n[2] 2-way, %u바이트 단위. Control: 브리지 0x%x, mem0 0x%x, mem1 0x%x\n", gran, a, b, c);
+    for (unsigned i = 0; i &lt; BLOCKS; i++) {
+        uint64_t hpa = WINDOW + (uint64_t)i * gran;
+        store(hpa, 0xa0 + i);
+        printf("    HPA 0x%llx &lt;- %02x\n", (unsigned long long)hpa, 0xa0 + i);
+    }
+
+    printf("\n[3] 장치 하나씩만 연결해 DPA 순서로 읽는다\n");
+    unsigned same = 0;
+    for (unsigned d = 0; d &lt; 2; d++) {
+        program(hb, DEVSIZE, 0, 0, d);
+        program(ep[d], DEVSIZE, 0, 0, 0);
+        printf("    mem%u:", d);
+        for (unsigned k = 0; k &lt; BLOCKS / 2; k++) {
+            uint64_t v = load(WINDOW + (uint64_t)k * gran);
+            printf("  0x%04x=%02llx", k * gran, (unsigned long long)v);
+            same += v == 0xa0 + 2 * k + d;
+        }
+        printf("\n");
+    }
+    printf("계산과 일치한 조각: %u/%u\n", same, BLOCKS);
+    return 0;
+}</code></pre></div>
+        <div class="code"><pre><code>clang -O2 -std=c11 -Wall -Wextra -o labs/day05/hdmlab labs/day05/hdmlab.c
+./labs/day05/hdmlab | tee labs/day05/hdmlab.txt</code></pre></div>
+        <div class="out">예상 출력(실행 결과가 아니라 QEMU 11.0 소스를 따라 계산한 값이다. 다른 판에서는 레지스터 위치가 다를 수 있다):<pre><code>호스트 브리지: HDM 레지스터 +0x1128, 디코더 4개, 대상 최대 8개
+mem0: HDM 레지스터 +0x1128, 디코더 4개, 대상 최대 1개
+mem1: HDM 레지스터 +0x1128, 디코더 4개, 대상 최대 1개
+
+[1] 설정 전: 0x1234를 쓰고 읽으면 0x0
+
+[2] 2-way, 256바이트 단위. Control: 브리지 0x1610, mem0 0x1610, mem1 0x1610
+    HPA 0x110000000 &lt;- a0
+    HPA 0x110000100 &lt;- a1
+    HPA 0x110000200 &lt;- a2
+    HPA 0x110000300 &lt;- a3
+    HPA 0x110000400 &lt;- a4
+    HPA 0x110000500 &lt;- a5
+    HPA 0x110000600 &lt;- a6
+    HPA 0x110000700 &lt;- a7
+
+[3] 장치 하나씩만 연결해 DPA 순서로 읽는다
+    mem0:  0x0000=a0  0x0100=a2  0x0200=a4  0x0300=a6
+    mem1:  0x0000=a1  0x0100=a3  0x0200=a5  0x0300=a7
+계산과 일치한 조각: 8/8</code></pre></div></li>
+
+      <li><h3>결과를 그림과 맞춰 읽는다</h3>
+        <ul>
+          <li>[1]에서 창은 이미 있지만 길이 없다. QEMU는 갈 곳이 없는 쓰기를 조용히 버리고 읽기에는 0을 준다. 실제 장비의 반응은 플랫폼마다 다르다.</li>
+          <li>[2]의 <code>0x1610</code>은 호스트 전용(비트 12), COMMITTED(비트 10), COMMIT(비트 9), IW 1, IG 0이 합쳐진 값이다. 비트 10은 우리가 쓰지 않았고 장치가 세웠다.</li>
+          <li>[3]에서 <code>a3</code>은 mem1의 <code>0x100</code>에 있다. 쓸 때의 위치는 <code>0x300</code>이었다. 위에서 예측한 그 주소다.</li>
+        </ul>
+        <p class="note">[3]처럼 데이터가 있는 채로 디코더를 바꾸는 것은 확인용이다. 운영 중인 시스템에서 그러면 모든 주소의 내용이 뒤섞인다. Linux는 메모리를 쓰고 있는 동안 이런 변경을 막는다.</p></li>
+
+      <li><h3>결과를 기록한다</h3>
+        <div class="code"><pre><code>git add labs/day05/*.c labs/day05/*.txt
+git commit -m "Day 5: HDM 디코더 계산과 2-way 인터리브 설정"</code></pre></div>
+        <p>Day 12에서는 같은 일을 <code>cxl create-region</code> 명령 하나로 한다. 그때 커널이 어떤 레지스터를 쓰는지는 오늘 이미 본 셈이다.</p></li>
+    </ol>
+    <div class="try">
+      <h3>직접 바꿔 볼 것</h3>
+      <ul>
+        <li>[2]에서 브리지의 대상 목록 <code>0x0100</code>을 <code>0x0001</code>로 바꾼다. 두 장치의 내용이 어떻게 바뀌는지 먼저 적고 실행한다. DPA는 그대로이고 장치만 서로 바뀌면 맞다.</li>
+        <li>대상 목록을 되돌리고, 브리지의 단위만 한 단계 키운다(<code>program(hb, 2 * DEVSIZE, ig + 1, 1, 0x0100)</code>). 이웃한 두 조각이 같은 DPA에 겹쳐 <code>a0</code>, <code>a2</code>, <code>a4</code>, <code>a6</code>이 사라진다. 디코더는 모두 정상으로 확정되고 오류도 나지 않는다. 드라이버가 모든 단의 설정을 맞춰 검사해야 하는 이유다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="quiz">
+  <div class="wrap">
+    <h2>확인 문제</h2>
+    <div class="quiz">
+      <div class="q"><p>1. 장치 네 개를 그림의 "넷 모두"처럼 256바이트 단위로 묶었다. 창 안 위치 <code>0x700</code>은 어느 장치의 몇 번지인가?</p>
+        <details><summary>답 보기</summary><p>mem3의 <code>0x100</code>이다. 조각 번호는 7이다. 비트 8이 1이라 호스트 브리지 1로, 비트 9도 1이라 루트 포트 1로 간다. 7을 4로 나눈 몫이 1이므로 장치 안에서는 두 번째 조각, 곧 <code>0x100</code>이다.</p></details></div>
+      <div class="q"><p>2. CXL 장치 하나를 쓰던 서버에 같은 장치를 하나 더 넣고 2-way로 묶었다. Day 1의 <code>chase</code>를 이 메모리에서 돌리면 load 한 번의 지연이 절반이 될까?</p>
+        <details><summary>답 보기</summary><p>되지 않는다. 포인터 추적은 앞의 load가 끝나야 다음 주소를 안다. 매번 한 장치만 왕복하므로 지연은 거의 그대로다. 좋아지는 것은 여러 접근이 겹치는 작업, 예를 들어 큰 배열의 순차 읽기나 여러 스레드의 동시 접근에서 나오는 대역폭이다.</p></details></div>
+      <div class="q"><p>3. 네 장치 묶음에서 호스트 브리지 디코더의 ways는 2인데, 장치 디코더에는 왜 4를 적는가?</p>
+        <details><summary>답 보기</summary><p>호스트 브리지는 자기 아래의 포트 둘 중 하나만 고르면 된다. 장치는 HPA에서 장치를 고르는 데 쓰인 비트를 모두 빼야 DPA를 얻는다. 창이 한 비트, 브리지가 한 비트를 썼으므로 두 비트, 곧 4-way로 계산한다. 2로 적으면 자기에게 오지 않을 주소의 자리까지 비워 두어 용량의 절반만 쓰게 된다.</p></details></div>
+    </div>
+  </div>
+</section>
+
+<section class="more">
+  <div class="wrap">
+    <h2>더 보기</h2>
+    <ul>
+      <li><a href="https://docs.kernel.org/driver-api/cxl/linux/cxl-driver.html">Linux 커널 문서: CXL Driver Operation</a> — 루트·스위치·엔드포인트 디코더와 region이 sysfs에 어떻게 보이는지. 오늘은 Decoder와 Interleave 부분만 읽어도 된다.</li>
+      <li><a href="https://docs.kernel.org/driver-api/cxl/linux/example-configurations/multi-interleave.html">Linux 커널 문서: 여러 단 인터리브 예시</a> — 그림의 "넷 모두"와 같은 구성을 <code>cxl list</code> 출력으로 보여 준다. 단마다 ways와 단위를 비교해 본다.</li>
+      <li><a href="https://www.qemu.org/docs/master/system/devices/cxl.html">QEMU 문서: Compute Express Link</a> — 고정 메모리 창과 디코더를 지나는 경로 그림이 있다. 옵션은 Day 9에서 정리한다.</li>
+    </ul>
+    <p class="license">실습 코드는 이 저장소의 일부로 자유롭게 고쳐 쓴다. 레지스터 위치와 설정 순서는 공개된 Linux 커널 소스(7.4 문서 시점)와 QEMU 11.0 소스로 확인했고, CXL 명세서 본문은 인용하지 않았다.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p class="nextup">다음: Day 6 CXL 메모리가 OS에 보이는 두 방식 — 주소를 얻은 CXL 메모리를 커널에 맡길 것인가, 프로그램이 장치 파일로 직접 쓸 것인가.</p>
+  <nav class="top" style="border:0;padding-left:0"><a data-nav="prev" hidden>← 이전</a><a class="home" href="../">목록</a><a data-nav="next" hidden>다음 →</a></nav>
+</footer>
+
+<script src="../assets/lesson.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const num = v => v.toLocaleString('ko-KR');
+const hex = (v, w = 0) => '0x' + v.toString(16).padStart(w, '0');
+
+const WB = 0x110000000;            // 창의 시작(실습과 같은 주소)
+const WSIZE = 0x40000000;          // 창 크기 1GB
+const DEV = 0x10000000;            // 장치 하나 256MB
+// rw: 창의 ways, hw: 호스트 브리지의 ways, devs: 순번대로 놓인 장치
+const CFG = {
+  one:  {n: '장치 하나', rw: 1, hw: 1, devs: [0]},
+  hb:   {n: '같은 브리지의 둘', rw: 1, hw: 2, devs: [0, 1]},
+  x:    {n: '브리지마다 하나씩 둘', rw: 2, hw: 1, devs: [0, 2]},
+  four: {n: '넷 모두', rw: 2, hw: 2, devs: [0, 2, 1, 3]}
+};
+
+let S = {c: 'one', g: 256, off: 0x300, step: 1, pred: null, comp: null};
+let timer = 0, raf = 0;
+
+// 창 안 위치를 단마다 계산한다. 창의 시작이 단위 × ways로 나누어떨어지므로 위치만으로 계산해도 같다.
+function calc() {
+  const c = CFG[S.c], g = S.g, w = c.rw * c.hw;
+  const blk = Math.floor(S.off / g), low = S.off % g;
+  const hb = blk % c.rw, rp = Math.floor(blk / c.rw) % c.hw;
+  const q = Math.floor(blk / w);
+  return {c, g, w, blk, low, hb, rp, q, pos: blk % w, dev: hb * 2 + rp, dpa: q * g + low, cap: w * DEV, miss: S.off >= w * DEV};
+}
+const pathOf = r => r.miss ? ['cpu', 'win', 'hb' + r.hb] : ['cpu', 'win', 'hb' + r.hb, 'mem' + r.dev];
+const granText = g => g < 1024 ? g + '바이트' : g / 1024 + 'KB';
+// Control 레지스터: 호스트 전용, COMMITTED, COMMIT, IW, IG
+const ctrl = (ways, g) => hex(0x1600 + Math.log2(ways) * 16 + (Math.log2(g) - 8));
+
+const TITLE = {cpu: 'CPU가 낸 주소', win: '고정 메모리 창'};
+function titleOf(k) {
+  if (TITLE[k]) return TITLE[k];
+  const i = +k.slice(-1);
+  if (k.startsWith('hb')) return '호스트 브리지 ' + i;
+  if (k.startsWith('rp')) return `브리지 ${i >> 1}의 루트 포트 ${i & 1}`;
+  return 'mem' + i + ' 장치';
+}
+
+function usedNode(k, r) {
+  const i = +k.slice(-1);
+  if (k === 'cpu' || k === 'win') return true;
+  if (k.startsWith('hb')) return i < r.c.rw;
+  return r.c.devs.includes(i);
+}
+
+function info(k, r) {
+  const on = pathOf(r).includes(k) || (k.startsWith('rp') && !r.miss && +k.slice(-1) === r.dev);
+  const used = usedNode(k, r), o = hex(S.off);
+  const size = num(r.cap / 1048576) + 'MB';
+  const off = used ? '이 주소는 여기를 지나지 않는다. 조각을 바꾸면 이쪽으로 온다.' : '지금 묶음에 들어 있지 않다.';
+  if (k === 'cpu') return {
+    what: 'load나 store가 캐시에 없으면 호스트 물리 주소(HPA)가 밖으로 나간다. 가상 주소는 이미 페이지 테이블에서 물리 주소로 바뀐 뒤다.',
+    calc: `창의 시작 ${hex(WB)} + 위치 ${o} = ${hex(WB + S.off)}`,
+    reg: '디코더가 아니다. CPU 안의 주소 맵이 이 구간을 CXL로 보낸다.',
+    net: '목적지 주소가 적힌 패킷이 출발했다.'};
+  if (k === 'win') return {
+    what: '주소가 CXL용으로 떼어 둔 구간에 속하는지 보고, 어느 호스트 브리지로 보낼지 정한다. 펌웨어가 정해 둔 것이라 OS는 읽기만 한다. Linux에서는 루트 디코더로 보인다.',
+    calc: r.c.rw === 1 ? '대상이 하나뿐이라 고를 것이 없다. 호스트 브리지 0으로 간다.'
+      : `${o} ÷ ${num(S.g)}의 몫 ${num(r.blk)}, 2로 나눈 나머지 ${r.hb} → 호스트 브리지 ${r.hb}`,
+    reg: `시작 ${hex(WB)}, 크기 1GB, ways ${r.c.rw}, 단위 ${granText(S.g)}, 대상 ${r.c.rw === 2 ? '브리지 0, 1' : '브리지 0'}`,
+    net: '설치할 때 고정된 백본 라우터의 경로다. 대상이 둘이면 주소로 나누는 ECMP와 비슷하다.'};
+  if (k.startsWith('hb')) {
+    const g2 = S.g * r.c.rw, t = Math.floor(S.off / g2);
+    return {
+      what: '자기 구간에 든 주소를 아래쪽 루트 포트 하나로 보낸다. OS가 레지스터로 설정한다. 주소는 바꾸지 않는다.',
+      calc: !on ? off : r.miss ? `위치 ${o}은(는) 묶음 크기 ${size}를 넘는다. 맞는 디코더가 없어 보낼 곳이 정해지지 않는다.`
+        : r.c.hw === 1 ? '대상이 하나뿐이다. 루트 포트 0으로 간다.'
+        : `${o} ÷ ${num(g2)}의 몫 ${num(t)}, 2로 나눈 나머지 ${r.rp} → 루트 포트 ${r.rp}`,
+      reg: used ? `시작 ${hex(WB)}, 크기 ${size}, ways ${r.c.hw}, 단위 ${granText(g2)}, 대상 ${r.c.hw === 2 ? '포트 0, 1' : '포트 0'}. Control ${ctrl(r.c.hw, g2)}` : '확정된 디코더가 없다.',
+      net: '다음 홉을 고르는 라우터다. 경로 표에 없는 목적지는 더 가지 못한다.'};
+  }
+  if (k.startsWith('rp')) return {
+    what: 'PCIe 슬롯으로 이어지는 출구다. 호스트 브리지가 고른 요청을 CXL.mem 메시지로 링크에 싣는다. 이 그림에서는 따로 계산할 것이 없다.',
+    calc: on ? '브리지가 고른 대로 통과한다. 주소는 그대로다.' : off,
+    reg: '호스트 브리지의 대상 목록에는 이 포트의 번호가 적힌다.',
+    net: '라우터의 물리 포트다.'};
+  return {
+    what: '받은 HPA에서 장치를 고르는 데 쓴 비트를 빼고, 위쪽을 당겨 장치 물리 주소(DPA)를 만든다. 경로에서 주소를 바꾸는 곳은 여기뿐이다.',
+    calc: !on ? off : !S.pred ? '위에서 예측을 고르면 계산이 보인다.'
+      : `조각 ${num(r.blk)}을(를) 장치 수 ${r.w}로 나눈 몫 ${num(r.q)}. ${num(r.q)} × ${num(S.g)} + ${hex(r.low)} = DPA ${hex(r.dpa)}`,
+    reg: used ? `시작 ${hex(WB)}, 크기 ${size}(묶음 전체), ways ${r.w}, 단위 ${granText(S.g)}. Control ${ctrl(r.w, S.g)}` : '확정된 디코더가 없다.',
+    net: '도착지에서 공인 주소를 내부 주소로 바꾸는 NAT와 비슷하다.'};
+}
+
+function el(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function press(g, fn) {
+  g.addEventListener('click', fn);
+  g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); } });
+}
+
+const HX = [180, 520], PX = [100, 260, 440, 600];
+const BOX = {cpu: [190, 6, 320, 44], win: [130, 76, 440, 48], hb0: [30, 150, 300, 48], hb1: [370, 150, 300, 48]};
+PX.forEach((x, i) => { BOX['rp' + i] = [x - 70, 226, 140, 34]; BOX['mem' + i] = [x - 70, 290, 140, 54]; });
+
+// 단계 k로 들어오는 선의 꼭짓점
+function wireTo(k, hb, dev) {
+  if (k === 1) return [[350, 50], [350, 76]];
+  if (k === 2) return [[350, 124], [HX[hb], 150]];
+  return [[HX[dev >> 1], 198], [PX[dev], 226], [PX[dev], 290]];
+}
+const pts = a => a.map(p => p.join(',')).join(' ');
+
+function along(a, u) {
+  const len = [];
+  let sum = 0;
+  for (let i = 1; i < a.length; i++) { const l = Math.hypot(a[i][0] - a[i - 1][0], a[i][1] - a[i - 1][1]); len.push(l); sum += l; }
+  let d = u * sum;
+  for (let i = 0; i < len.length; i++) {
+    if (d <= len[i] || i === len.length - 1) {
+      const t = len[i] ? Math.min(1, d / len[i]) : 1;
+      return [a[i][0] + (a[i + 1][0] - a[i][0]) * t, a[i][1] + (a[i + 1][1] - a[i][1]) * t];
+    }
+    d -= len[i];
+  }
+  return a[a.length - 1];
+}
+
+function subText(k, r) {
+  const i = +k.slice(-1);
+  if (k === 'cpu') return '';
+  if (k === 'win') return `루트 디코더 · ways ${r.c.rw}` + (r.c.rw > 1 ? ` · ${granText(S.g)} 단위` : ' · 브리지 0으로만 보냄');
+  if (k.startsWith('hb')) return !usedNode(k, r) ? '쓰지 않음' : `ways ${r.c.hw}` + (r.c.hw > 1 ? ` · ${granText(S.g * r.c.rw)} 단위 · 포트 0, 1` : ' · 포트 0으로만 보냄');
+  return usedNode(k, r) ? '256MB' : '쓰지 않음';
+}
+
+function drawStrip(svg, r) {
+  const page = Math.floor(r.blk / 16) * 16;
+  svg.append(el('text', {class: 'cap', x: 30, y: 374}, `주소를 ${granText(S.g)}씩 자른 조각이 가는 장치`));
+  for (let i = 0; i < 16; i++) {
+    const b = page + i, x = 30 + i * 40, out = b * S.g >= r.cap;
+    const d = out ? -1 : r.c.devs[b % r.w], cur = b === r.blk;
+    const g = el('g', {class: 'cell' + (cur ? ' cur' : !r.miss && d === r.dev ? ' same' : ''), tabindex: 0, role: 'button', 'data-c': 'b' + i,
+      'aria-label': `조각 ${b}, ${out ? '맞는 디코더 없음' : 'mem' + d}`});
+    g.append(el('rect', {x: x + 1, y: 384, width: 38, height: 42, rx: 3}));
+    g.append(el('text', {class: 'n', x: x + 20, y: 399, 'text-anchor': 'middle'}, b > 99999 ? '+' + i : b));
+    g.append(el('text', {class: 'd', x: x + 20, y: 417, 'text-anchor': 'middle'}, out ? '없음' : 'mem' + d));
+    press(g, () => { stop(); S.off = b * S.g + r.low; go(3); });
+    svg.append(g);
+  }
+  svg.append(el('text', {class: 'small', x: 30, y: 442}, '위치 ' + hex(page * S.g)));
+  svg.append(el('text', {class: 'small', x: 670, y: 442, 'text-anchor': 'end'}, '위치 ' + hex((page + 16) * S.g - 1)));
+}
+
+function drawBits(svg, r) {
+  const lo = Math.log2(S.g), iw = Math.log2(r.w);
+  svg.append(el('text', {class: 'cap', x: 30, y: 474}, '위치를 이루는 비트와 쓰임'));
+  const v = el('g', {class: S.pred ? '' : 'veil'});
+  if (!S.pred) v.setAttribute('aria-hidden', 'true');
+  const seg = (x, w, cls, val, name, bits) => {
+    const g = el('g', {class: 'seg' + cls});
+    g.append(el('rect', {x, y: 484, width: w, height: 34, rx: 3}));
+    g.append(el('text', {x: x + w / 2, y: 507, 'text-anchor': 'middle'}, val));
+    v.append(g, el('text', {class: 'small', x: x + w / 2, y: 535, 'text-anchor': 'middle'}, `${name} · ${bits}`));
+  };
+  seg(30, 232, '', hex(r.q), '장치 안 조각 번호', `비트 ${lo + iw} 이상`);
+  seg(268, 180, iw ? ' pick' : '', iw ? r.pos.toString(2).padStart(iw, '0') : '없음', '장치 고르기', !iw ? '0비트' : iw === 1 ? `비트 ${lo}` : `비트 ${lo}~${lo + iw - 1}`);
+  seg(454, 216, '', hex(r.low), '조각 안 위치', `비트 0~${lo - 1}`);
+  v.append(el('text', {class: 'cap', x: 30, y: 566}, r.miss ? '묶음 크기를 넘어 어느 장치로도 가지 않는다.'
+    : iw ? `가운데를 빼고 양쪽을 붙이면 mem${r.dev}의 DPA ${hex(r.dpa)}` : `뺄 비트가 없어 DPA가 위치와 같다: ${hex(r.dpa)}`));
+  svg.append(v);
+}
+
+function draw(r, path) {
+  cancelAnimationFrame(raf);
+  const svg = $('pic');
+  const focus = document.activeElement && document.activeElement.getAttribute('data-c');
+  const hadFocus = focus && svg.contains(document.activeElement);
+  svg.replaceChildren();
+
+  // 설정된 길과 쓰지 않는 길
+  svg.append(el('polyline', {class: 'wire', points: pts(wireTo(1, 0, 0))}));
+  [0, 1].forEach(h => svg.append(el('polyline', {class: 'wire' + (h < r.c.rw ? '' : ' none'), points: pts(wireTo(2, h, 0))})));
+  PX.forEach((_, d) => svg.append(el('polyline', {class: 'wire' + (r.c.devs.includes(d) ? '' : ' none'), points: pts(wireTo(3, 0, d))})));
+  for (let k = 1; k <= S.step; k++) svg.append(el('polyline', {class: 'wire on', points: pts(wireTo(k, r.hb, r.dev))}));
+
+  const lit = path.slice(0, S.step + 1);
+  if (S.step === 3) lit.push('rp' + r.dev);
+  for (const k in BOX) {
+    const [x, y, w, h] = BOX[k], none = !usedNode(k, r), cx = x + w / 2;
+    const g = el('g', {class: 'nd' + (none ? ' none' : '') + (lit.includes(k) ? ' on' : '') + (S.comp === k ? ' sel' : ''),
+      tabindex: 0, role: 'button', 'aria-label': titleOf(k) + ' 설명 보기', 'data-c': k});
+    g.append(el('rect', {x, y, width: w, height: h, rx: 6}));
+    if (k === 'cpu') g.append(el('text', {class: 't', x: cx, y: y + 28, 'text-anchor': 'middle'}, 'CPU가 낸 HPA ' + hex(WB + S.off)));
+    else if (k.startsWith('rp')) g.append(el('text', {class: 's', x: cx, y: y + 22, 'text-anchor': 'middle'}, '루트 포트 ' + (+k.slice(-1) & 1)));
+    else {
+      const mem = k.startsWith('mem');
+      g.append(el('text', {class: 't', x: cx, y: y + (mem ? 23 : 21), 'text-anchor': 'middle'}, mem ? k : titleOf(k)));
+      const hit = mem && S.step === 3 && !r.miss && +k.slice(-1) === r.dev;
+      const t = el('text', {class: 's' + (hit && !S.pred ? ' veil' : ''), x: cx, y: y + (mem ? 42 : 39), 'text-anchor': 'middle'},
+        hit ? 'DPA ' + (S.pred ? hex(r.dpa) : '????') : subText(k, r));
+      g.append(t);
+    }
+    press(g, () => { stop(); S.comp = S.comp === k ? null : k; render(); });
+    svg.append(g);
+  }
+  drawStrip(svg, r);
+  drawBits(svg, r);
+
+  if (S.step > 0) {
+    const a = wireTo(S.step, r.hb, r.dev), end = a[a.length - 1];
+    const p = el('circle', {class: 'pkt', r: 8, cx: end[0], cy: end[1]});
+    svg.append(p);
+    if (!calm.matches) {
+      let t0 = null;
+      const tick = now => {
+        if (t0 === null) t0 = now;
+        const u = Math.min(1, (now - t0) / 700), [x, y] = along(a, u);
+        p.setAttribute('cx', x);
+        p.setAttribute('cy', y);
+        if (u < 1) raf = requestAnimationFrame(tick);
+      };
+      p.setAttribute('cx', a[0][0]);
+      p.setAttribute('cy', a[0][1]);
+      raf = requestAnimationFrame(tick);
+    }
+  }
+  if (hadFocus) {
+    const f = svg.querySelector(`[data-c="${focus}"]`);
+    if (f) f.focus();
+  }
+}
+
+function nowText(r) {
+  if (S.step === 0) return `CPU가 ${hex(WB + S.off)}을(를) 읽으려 한다. 아직 어느 장치인지 정해지지 않았다.`;
+  if (S.step === 1) return r.c.rw === 1 ? '창이 호스트 브리지 0으로 보낸다.' : `창이 비트 ${Math.log2(S.g)}을(를) 보고 호스트 브리지 ${r.hb}을(를) 고른다.`;
+  if (S.step === 2) return r.miss ? '묶음 크기를 넘는 주소라 맞는 디코더가 없다. 여기서 멈춘다.'
+    : r.c.hw === 1 ? `호스트 브리지 ${r.hb}이(가) 루트 포트 0으로 보낸다.` : `호스트 브리지 ${r.hb}이(가) 비트 ${Math.log2(S.g * r.c.rw)}을(를) 보고 루트 포트 ${r.rp}을(를) 고른다.`;
+  return S.pred ? `mem${r.dev}이(가) 주소를 바꿔 DPA ${hex(r.dpa)}에 닿는다.` : `mem${r.dev}에 도착했다. 몇 번지인지는 예측을 고르면 보인다.`;
+}
+
+function render() {
+  const r = calc(), path = pathOf(r);
+  S.step = Math.max(0, Math.min(path.length - 1, S.step));
+  document.querySelectorAll('#cfg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.c === S.c));
+  document.querySelectorAll('#gran button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.g === S.g));
+  $('blk').value = r.blk % 16;
+  $('bo').textContent = `${num(r.blk)}번 (${hex(r.blk * S.g)}부터 ${granText(S.g)})`;
+  if (document.activeElement !== $('off')) { $('off').value = hex(S.off); $('offE').textContent = ''; }
+  $('prev').disabled = S.step === 0;
+  $('next').disabled = S.step === path.length - 1;
+  $('play').textContent = timer ? '멈춤' : '재생';
+  const tag = document.createElement('span');
+  tag.textContent = `${S.step + 1}/${path.length}`;
+  $('now').replaceChildren(tag, nowText(r));
+
+  const k = S.comp || path[S.step], d = info(k, r);
+  $('dName').textContent = titleOf(k);
+  $('dMod').textContent = S.comp ? '고른 부품 · 다시 누르면 단계 설명으로 돌아간다' : `${r.c.n} · ${granText(S.g)} 단위 · 위치 ${hex(S.off)}`;
+  $('dWhat').textContent = d.what;
+  $('dCalc').textContent = d.calc;
+  $('dReg').textContent = d.reg;
+  $('dNet').textContent = d.net;
+  draw(r, path);
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = 0;
+}
+function go(k) {
+  S.comp = null;
+  S.step = k;
+  render();
+}
+
+$('cfg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); S.c = b.dataset.c; go(3); } });
+$('gran').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); S.g = +b.dataset.g; go(3); } });
+$('blk').addEventListener('input', e => {
+  stop();
+  const page = Math.floor(S.off / S.g / 16) * 16;
+  S.off = (page + +e.target.value) * S.g + S.off % S.g;
+  go(3);
+});
+$('off').addEventListener('input', e => {
+  const t = e.target.value.trim().replace(/^0x/i, '');
+  const v = /^[0-9a-f]+$/i.test(t) ? parseInt(t, 16) : NaN;
+  if (!(v < WSIZE)) { $('offE').textContent = '0부터 0x3fffffff까지 쓸 수 있다'; return; }
+  $('offE').textContent = '';
+  stop();
+  S.off = v;
+  go(3);
+});
+$('off').addEventListener('blur', () => { $('off').value = hex(S.off); $('offE').textContent = ''; });
+$('prev').addEventListener('click', () => { stop(); go(S.step - 1); });
+$('next').addEventListener('click', () => { stop(); go(S.step + 1); });
+$('play').addEventListener('click', () => {
+  if (timer) { stop(); render(); return; }
+  timer = setInterval(() => {
+    if (S.step >= pathOf(calc()).length - 2) stop();
+    go(S.step + 1);
+  }, 2200);
+  go(0);
+});
+$('pred').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]');
+  if (!b) return;
+  stop();
+  S.pred = +b.dataset.p;
+  document.querySelectorAll('#pred button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  S.c = 'hb';
+  S.g = 256;
+  S.off = 0x300;
+  const r = calc();
+  const lead = S.pred === r.dpa ? '맞다. '
+    : S.pred === 768 ? '0x300을 그대로 쓰면 다른 장치로 간 조각의 자리까지 비워 두게 된다. '
+    : '절반으로 줄어드는 것은 맞지만, 주소가 아니라 조각 번호가 줄어든다. ';
+  $('verdict').textContent = lead + `답은 ${hex(r.dpa)}이다. 0x300은 ${r.blk}번 조각의 시작이고, 두 번째 장치는 1, 3, 5번 조각을 차례로 받는다. ${r.blk}번 조각은 이 장치가 받는 두 번째 조각이라 256바이트 뒤에 놓인다.`;
+  go(3);
+});
+render();
+}
+</script>
+</body>
+</html>
